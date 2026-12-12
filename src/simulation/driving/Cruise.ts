@@ -680,10 +680,7 @@ export class Cruise {
      suspension.surfaceGrip[key]=1-.14*Math.min(1,rise/.035);
      const asphalt=this.track.getSurfaceHeightAt(hub);
      const height=asphalt===undefined?rise:asphalt-hub.y;
-     // Smooth the road input over the rolling contact patch.
-     const change=(height-suspension.ground[key])*(1-Math.exp(-h/.018));
-     suspension.ground[key]+=change;
-     suspension.groundRate[key]=change/h;
+     suspension.sampleRoad(key,height,h);
    }
  }
  private outsideRoad(pose:ReturnType<Cruise['pose']>){
@@ -723,7 +720,8 @@ export class Cruise {
  }
  toggle(){if(this.status==='running'){this.status='paused';return;}if(this.status==='complete')this.reset();if(this.status==='idle'){this.buildSpeedPlan();this.showPlan();}this.status='running';}
  reset(){this.simulationSteps=0;this.recoveredToMain=false;this.invalidLap=false;this.attempt=0;this.recoveryHold=0;this.rejoin=undefined;this.spinTime=0;this.incident=undefined;this.entry=this.blank();this.apex=this.blank();this.exitOffset=this.blank();this.cut=this.blank();this.late=this.blank();this.apexGain=this.blank();this.entrySpeeds.fill(0);this.comparisons=[];this.generation++;this.pendingPlan=undefined;this.requestedLap=0;this.brakeForce=0;this.braking=false;this.aeroZone=0;this.previousZone=-1;this.wingTravel=0;this.gearbox=new Gearbox();this.finishHold=0;this.stamps=[0];this.bestStamps=[];this.regionHistory=[];this.samples=this.reviewSections.map(()=>[]);this.reviews=[];this.report=undefined;this.nextSample=0;this.slidesThisLap.clear();this.exits=this.blank();this.observations.forEach(m=>m.clear());this.restoreDriver();this.traces=this.turns.map(()=>({entry:0,minimum:Infinity,brakeRelease:0,turnIn:0,pickup:0,full:0}));this.slideBins.clear();this.incidents=this.blank();this.regionTimes=this.blank();this.comparable=true;this.lap=1;this.history=[];this.setPath(this.weights);this.showPlan();this.splits=[];this.accelerationCommand=0;this.dynamics.reset();this.status='idle';this.distance=0;this.travelled=0;this.speed=0;this.elapsed=0;this.accumulator=0;}
- tick(dt:number){if(this.status==='complete'){for(let t=0;t<dt;t+=1/240)this.dynamics.suspension.step(Math.min(1/240,dt-t),0,0,0,0);return 0;}if(this.status!=='running')return 0;if(this.recoveryHold>0){this.recoveryHold=Math.max(0,this.recoveryHold-dt);return 0;}this.accumulator+=dt;let travelled=0;
+ // Optional read-only observation at physics cadence. Planning runs have no observer.
+ tick(dt:number,observeContact?:(pose:ReturnType<Cruise['pose']>,step:number)=>void){if(this.status==='complete'){for(let t=0;t<dt;t+=1/240)this.dynamics.suspension.step(Math.min(1/240,dt-t),0,0,0,0);return 0;}if(this.status!=='running')return 0;if(this.recoveryHold>0){this.recoveryHold=Math.max(0,this.recoveryHold-dt);return 0;}this.accumulator+=dt;let travelled=0;
  if(!this.trial && this.distance>this.track.length*.60)this.stageNextLap();
  while(this.accumulator>=1/240){this.accumulator-=1/240;this.simulationSteps++;const h=1/240,remaining=this.track.length-this.distance;let target=Math.min(this.limitKmh/3.6,this.plannedSpeed()*this.pace);
  const localPitS=this.pitStation(this.s);
@@ -744,7 +742,9 @@ export class Cruise {
  if(!this.trial && this.outsideRoad(pose)){this.recoverToTrack();return travelled;}
  this.spinTime=Math.abs(this.dynamics.headingError)>Math.PI/3 && this.speed>12?this.spinTime+h:0;
  if(!this.trial && this.spinTime>.25 && !this.invalidLap){this.invalidateLap();continue;}
- this.sampleContacts(h,pose);const zone=this.routeAeroZone(this.s);
+ this.sampleContacts(h,pose);
+ observeContact?.(pose,h);
+ const zone=this.routeAeroZone(this.s);
  if(this.previousZone>=0 && zone && zone!==this.previousZone)this.aeroZone=zone;
  if(!zone || this.accelerationCommand<-.5)this.aeroZone=0;
  this.previousZone=zone;

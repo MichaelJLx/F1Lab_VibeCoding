@@ -57,7 +57,7 @@ test('triangle boundaries move with component transforms and repel incoming flow
 
 test('flow solves reuse buffers and respond to steering, yaw and wing opening',()=>{
  const count=seeds.length*(steps+1)*ribbonVertices;
- const buffers={positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
+ const buffers={density:new Float32Array(count),positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
  const state={speed:85,opening:0,beta:0,frontGap:.025,rearGap:.04,steer:0,poses:[[-.77,.35,1.69,0],[.77,.35,1.69,0],[-.77,.35,-1.69,0],[.77,.35,-1.69,0]],axes:Array.from({length:4},()=>[1,0,0]),matrices:[]};
  const solve=createFlowSolver([],Array.from({length:4},()=>[.35,.18]));
  assert.equal(solve(state,buffers),buffers);
@@ -104,7 +104,7 @@ test('ERS accounts rear-wheel recovery and caps battery acceptance without free 
 });
 
 test('contact-patch streamlines remain outside steered tyres with continuous downstream tangents',()=>{
- const count=seeds.length*(steps+1)*ribbonVertices,buffers={positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
+ const count=seeds.length*(steps+1)*ribbonVertices,buffers={density:new Float32Array(count),positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
  const solve=createFlowSolver([],Array.from({length:4},()=>[.35,.18]));
  const p=new T.Vector3(),prev=new T.Vector3(),next=new T.Vector3(),u=new T.Vector3(),v=new T.Vector3(),d=new T.Vector3(),axis=new T.Vector3();
  let maxTurn=0,minClearance=Infinity,location:unknown;
@@ -133,7 +133,7 @@ test('underfloor probes remain between the road and underside and inside both fl
    clearance[i+2]=-.6;clearance[i+3]=.6;
  }
  const count=seeds.length*(steps+1)*ribbonVertices;
- const buffers={positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
+ const buffers={density:new Float32Array(count),positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
  const solve=createFlowSolver([],Array.from({length:4},()=>[.35,.18]),clearance);
  for(const beta of [-.12,0,.12]){
    solve({speed:85,opening:.5,beta,frontGap:.025,rearGap:.04,steer:.2,poses:[[-.77,.35,1.69,0],[.77,.35,1.69,0],[-.77,.35,-1.69,0],[.77,.35,-1.69,0]],axes:Array.from({length:4},()=>[1,0,0]),matrices:[]},buffers);
@@ -152,7 +152,7 @@ test('underfloor probes remain between the road and underside and inside both fl
 
 test('confined smoke responds to local incidence and evolves continuously without random reseeding',()=>{
  const count=seeds.length*(steps+1)*ribbonVertices;
- const buffers={positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
+ const buffers={density:new Float32Array(count),positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
  const solve=createFlowSolver([],Array.from({length:4},()=>[.35,.18]));
  const state={speed:70,opening:0,beta:0,yawRate:0,time:0,frontGap:.03,rearGap:.045,steer:0,poses:[[-.77,.35,1.69,0],[.77,.35,1.69,0],[-.77,.35,-1.69,0],[.77,.35,-1.69,0]],axes:Array.from({length:4},()=>[1,0,0]),matrices:[]};
  solve(state,buffers);const straight=buffers.positions.slice(),ratios=buffers.ratios.slice();

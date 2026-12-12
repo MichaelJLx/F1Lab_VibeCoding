@@ -25,7 +25,7 @@ import type {CircuitData} from '../tracks/CircuitData';
 import {FreeCamera} from './camera/FreeCamera';
 import {HelmetLook} from './camera/HelmetLook';
 import wheelRig from '../../vehicles/rb22/rig/wheels.json';
-import {type CruiseSnapshot,type ReviewFrame} from '../simulation/driving/Cruise';
+import {type Cruise,type CruiseSnapshot,type ReviewFrame} from '../simulation/driving/Cruise';
 export type View='helmet'|'trackside'|'onboard'|'hero'|'bottom'|'top'|'side'|'front'|'rear'|'track'|'free';
 export const defaultView:View='hero';
 export const names:Record<string,string>={body:'车身 / 侧箱',floor:'底板 / 扩散器',cockpit:'座舱 / Halo','front-wing':'前翼','rear-wing':'后翼',FL:'左前轮',FR:'右前轮',RL:'左后轮',RR:'右后轮'};
@@ -43,7 +43,7 @@ export class Inspector {
    else this.camera.clearViewOffset();
  }
 
- private scratch={oldPos:new T.Vector3(),oldQ:new T.Quaternion(),rotation:new T.Quaternion(),inverse:new T.Quaternion(),radial:new T.Vector3(),head:new T.Vector3(),eye:new T.Vector3(),patch:new T.Vector3(),headRotation:new T.Quaternion(),euler:new T.Euler()};
+ private scratch={oldPos:new T.Vector3(),oldQ:new T.Quaternion(),rotation:new T.Quaternion(),inverse:new T.Quaternion(),radial:new T.Vector3(),head:new T.Vector3(),eye:new T.Vector3(),patch:new T.Vector3(),roadUp:new T.Vector3(),headRotation:new T.Quaternion(),euler:new T.Euler()};
  private lcdTime=0;
  private metrics={frames:0,elapsed:0,cpu:0,last:0};
  tyreViews:Partial<Record<Corner,ReturnType<typeof tyreView>>>={};
@@ -61,7 +61,7 @@ export class Inspector {
  setAirflow(enabled:boolean){
    this.flowRequested=enabled;
    if(this.car && !this.flow){
-     this.flow=createAirflow(this.chassis);
+     this.flow=createAirflow(this.chassis,this.renderer);
      this.scene.add(this.flow.mesh);
    }
    if(this.flow)this.flow.setVisible(enabled);
@@ -321,7 +321,10 @@ export class Inspector {
  this.setAirflow(this.flowRequested);
  if(this.flow){
    this.chassis.updateMatrix();this.flow.uniforms.toChassis.value.copy(this.chassis.matrix).invert();
-   Object.values(this.wheels).forEach((w,i)=>{this.flow!.uniforms.wheelPose.value[i].set(w.pivot.position.x,w.pivot.position.y,w.pivot.position.z,0);});
+   (['FL','FR','RL','RR'] as const).forEach((key,i)=>{
+     const p=this.wheels[key].pivot.position;
+     this.flow!.uniforms.wheelPose.value[i].set(p.x,p.y,p.z,0);
+   });
    this.flow.update(1,70,0,0,.03,.04,0);
  }
 
@@ -414,9 +417,27 @@ export class Inspector {
  helmetRecenter=()=>{if(this.mode==='helmet')this.helmetLook.recenter();};
  cockpitBlur=()=>{this.endRoofDrag();};
  pointerUp=(e:PointerEvent)=>{if(this.mode==='onboard'||this.mode==='helmet'){this.roofCancel(e);return;}if(this.mode==='free'||e.button!==0||Math.hypot(e.clientX-this.down[0],e.clientY-this.down[1])>5||!this.car)return;const r=this.renderer.domElement.getBoundingClientRect();this.pointer.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);this.ray.setFromCamera(this.pointer,this.camera);const hit=this.ray.intersectObject(this.car,true)[0];if(!hit){this.select(null);return;}let o:T.Object3D|null=hit.object;while(o&&!names[o.name])o=o.parent;this.select(o?.name??null);};
+ // The hub follows the unsprung mass. The rubber takes up compression
+ // against the road, so braking and bump travel reach the upright and links.
+ private placeWheel(key:Corner,hub:number,steer:number){
+   const wheel=this.wheels[key],car=this.car!;
+   const patch=this.scratch.patch.set(wheel.base.x,0,wheel.base.z).applyQuaternion(car.quaternion)
+     .addScaledVector(car.position,1/this.displayScale);
+   const surface=this.track.surface.query(patch);
+   const up=this.scratch.roadUp.set(0,1,0);
+   if(surface)up.copy(surface.normal).applyQuaternion(this.scratch.inverse.copy(car.quaternion).invert());
+   const road=surface?(surface.height-patch.y)*surface.normal.y/Math.max(.5,up.y):-rootClearance;
+   const tyre=this.cruise.dynamics.tyres[key];
+   const y=Math.max(wheel.radius+hub-rootClearance,road+wheel.radius-.020-tyre.runout);
+   wheel.pivot.position.set(wheel.base.x,y,wheel.base.z);
+   wheel.pivot.rotation.y=steer;
+   up.applyQuaternion(this.scratch.inverse.copy(wheel.pivot.quaternion).invert());
+   this.tyreViews[key]?.contact((y-road)*up.y,up);
+ }
+ private observeContact=(pose:ReturnType<Cruise['pose']>,step:number)=>this.sparks.sample(this.cruise,pose,step);
  tick=()=>{
  if(this.destroyed)return;this.frame=requestAnimationFrame(this.tick);const now=performance.now(),dt=Math.min((now-this.last)/1000,.25);this.last=now;
- const oldPos=this.car?this.scratch.oldPos.copy(this.car.position):undefined,oldQ=this.car?this.scratch.oldQ.copy(this.car.quaternion):undefined;const ds=this.car?this.cruise.tick(dt):0;this.placeCar(dt);
+ const oldPos=this.car?this.scratch.oldPos.copy(this.car.position):undefined,oldQ=this.car?this.scratch.oldQ.copy(this.car.quaternion):undefined;const ds=this.car?this.cruise.tick(dt,this.observeContact):0;this.placeCar(dt);
  const warning=this.rearLightState,drive=this.cruise,gearbox=drive.gearbox;
  // A shared active-time clock also advances during the off-track recovery hold.
  if(drive.status==='running'||!drive.energyEnabled)this.lightTime+=dt;
@@ -480,23 +501,12 @@ export class Inspector {
  const moving=this.cruise.status!=='idle';
 
  for(const [key,w] of Object.entries(this.wheels)){
- w.pivot.position.copy(w.base);
- const suspension=this.cruise.dynamics.suspension;
- let hubTravel=suspension.hub[key as Corner];
- // The rendered rigid slick cannot compress like the tyre spring. Keep its contact
- // patch on the measured pavement while still allowing positive wheel travel.
- if(this.car && this.track.pit){
-   const patch=this.scratch.patch.set(w.base.x,0,w.base.z).applyQuaternion(this.car.quaternion)
-     .addScaledVector(this.car.position,1/this.displayScale);
-   const surface=this.track.getSurfaceHeightAt(patch);
-   if(surface!==undefined)hubTravel=Math.max(hubTravel,surface-patch.y-this.cruise.dynamics.tyres[key as Corner].runout);
- }
- w.pivot.position.y+=hubTravel;
  const target=key.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,moving?this.cruise.dynamics.steer:this.steering):0;
- const delta=(target-w.steer)*(1-Math.exp(-dt/.12));if(moving)w.steer=target;else w.steer+=T.MathUtils.clamp(delta,-dt*.95,dt*.95);w.pivot.rotation.y=w.steer;
+ const delta=(target-w.steer)*(1-Math.exp(-dt/.12));if(moving)w.steer=target;else w.steer+=T.MathUtils.clamp(delta,-dt*.95,dt*.95);
  const tyre=this.cruise.dynamics.tyres[key as Corner];
  this.tyreViews[key as Corner]?.update(tyre);
  w.angle=tyre.angle;w.spin.quaternion.setFromAxisAngle(w.axis,w.angle);
+ this.placeWheel(key as Corner,this.cruise.dynamics.suspension.hub[key as Corner],w.steer);
  }
  this.updateLinks?.();
  if(this.car)this.tyreSmoke.update(dt,this.cruise,this.wheels,this.car,this.displayScale);
@@ -534,6 +544,7 @@ export class Inspector {
    ['FL','FR','RL','RR'].forEach((key,i)=>{
      const w=this.wheels[key],p=w.pivot.position;
      this.flow!.uniforms.wheelPose.value[i].set(p.x,p.y,p.z,w.steer);
+     this.flow!.omega[i]=moving?this.cruise.dynamics.tyres[key as Corner].omega:speed/w.radius;
      this.flow!.uniforms.wheelAxis.value[i].copy(w.axis).applyQuaternion(w.pivot.quaternion).normalize();
    });
    this.flow.update(this.cruise.status==='paused'?0:dt,speed,blend,beta,this.cruise.dynamics.suspension.frontGap,this.cruise.dynamics.suspension.rearGap,this.cruise.dynamics.steer,dt,this.cruise.dynamics.yawRate);
@@ -561,13 +572,11 @@ export class Inspector {
  reviewImage(canvas:HTMLCanvasElement,f:ReviewFrame){
    const car=this.car;if(!car)return;
    const pos=car.position.clone(),q=car.quaternion.clone(),roll=this.chassis.rotation.clone(),height=this.chassis.position.y;
-   const wheelStates=Object.values(this.wheels).map(w=>({angle:w.pivot.rotation.y,y:w.pivot.position.y}));
    const rack=this.steeringWheel?.rotation.z??0;
    car.position.copy(f.position).multiplyScalar(this.displayScale);car.position.y+=rootClearance*this.displayScale;car.quaternion.copy(f.rotation);
    this.chassis.position.y=.30-staticDrop+f.heave;this.chassis.rotation.set(f.pitch,0,f.roll,'YXZ');
    for(const [name,w] of Object.entries(this.wheels)){
-     w.pivot.position.y=w.base.y+f.hubs[name as Corner];
-     if(name.startsWith('F'))w.pivot.rotation.y=this.cruise.dynamics.wheelAngle(w.base.x,f.rack);
+     this.placeWheel(name as Corner,f.hubs[name as Corner],name.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,f.rack):0);
    }
    if(this.steeringWheel)this.steeringWheel.rotation.z=-T.MathUtils.clamp(10*f.rack,-Math.PI,Math.PI);
    this.updateLinks?.();
@@ -580,7 +589,7 @@ export class Inspector {
    this.cameraHousing?.setVisible(false);renderer.setViewport(0,0,w/ratio,h/ratio);renderer.render(this.scene,this.replayCamera);
    canvas.getContext('2d')?.drawImage(source,0,source.height-h,w,h,0,0,canvas.width,canvas.height);
    renderer.setViewport(viewport);car.position.copy(pos);car.quaternion.copy(q);this.chassis.rotation.copy(roll);this.chassis.position.y=height;
-   Object.values(this.wheels).forEach((w,i)=>{w.pivot.rotation.y=wheelStates[i].angle;w.pivot.position.y=wheelStates[i].y;});
+   for(const [key,w] of Object.entries(this.wheels))this.placeWheel(key as Corner,this.cruise.dynamics.suspension.hub[key as Corner],w.steer);
    this.updateLinks?.();
    if(this.steeringWheel)this.steeringWheel.rotation.z=rack;
    this.lcdTime=0;this.updateWheelLCD();this.cameraHousing?.setVisible(this.mode!=='onboard');renderer.render(this.scene,this.camera);

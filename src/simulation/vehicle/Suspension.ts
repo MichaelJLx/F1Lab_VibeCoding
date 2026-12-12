@@ -27,9 +27,22 @@ export class Suspension {
  travel:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  constructor(public mass:number,public a:number,public b:number){this.reset();}
  reset(){this.frontRoad=this.rearRoad=this.beta=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
+ // Each rolling patch filters only its own elevation and vertical velocity.
+ sampleRoad(key:Corner,height:number,dt:number){
+   if(dt<=0)return;
+   const change=(height-this.ground[key])*(1-Math.exp(-dt/.018));
+   this.ground[key]+=change;
+   this.groundRate[key]=change/dt;
+ }
  step(dt:number,speed:number,ax:number,ay:number,slope:number,verticalAcceleration=0,opening=0){
  const steps=Math.ceil(dt*1200);
  for(let i=0;i<steps;i++)this.integrate(dt/steps,speed,ax,ay,slope,verticalAcceleration,opening);
+ // Report stroke at the end of the step, in the same pose as the wheel rig.
+ for(const key of corners){
+   const front=key[0]==='F',z=front?this.a:-this.b;
+   const x=(key[1]==='L'?1:-1)*(front?suspensionParameters.frontTrack:suspensionParameters.rearTrack)/2;
+   this.travel[key]=this.hub[key]-this.heave-this.roll*x+this.pitch*z;
+ }
  }
  private integrate(dt:number,speed:number,ax:number,ay:number,slope:number,verticalAcceleration:number,opening:number){
  const p=suspensionParameters,L=this.a+this.b,g=9.81*Math.cos(slope);
@@ -58,7 +71,7 @@ export class Suspension {
  const tyreForce=Math.max(-base,850000*(this.ground[key]-this.runout[key]-this.hub[key])+2400*(this.groundRate[key]-this.runoutRate[key]-this.hubRate[key]));
  this.hubRate[key]+=dt*((tyreForce-extra)/32-verticalAcceleration);
  this.hub[key]+=dt*this.hubRate[key];
- this.loads[key]=base+tyreForce;this.travel[key]=compression;
+ this.loads[key]=base+tyreForce;
  const reaction=extra;
  vertical+=reaction;
  rollMoment+=x*reaction;pitchMoment-=z*reaction;

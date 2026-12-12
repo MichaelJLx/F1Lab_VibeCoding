@@ -1,5 +1,5 @@
 import * as T from 'three';
-import {floorSamples} from '../../simulation/vehicle/AeroPlatform';
+import {floorSamples,rootClearance,staticDrop} from '../../simulation/vehicle/AeroPlatform';
 import type {Cruise} from '../../simulation/driving/Cruise';
 
 const slots=160;
@@ -38,38 +38,84 @@ export class SkidSparks {
    glow.frustumCulled=false;this.trails.add(glow);
    this.trails.scale.setScalar(scale);this.trails.frustumCulled=false;this.trails.visible=false;
  }
- clear(){for(const p of this.particles)p.life=0;this.remainder=0;this.trails.visible=false;}
  private forward=new T.Vector3();
- private blocks=floorSamples.filter(([, ,z])=>z<=.6).map(([x,y,z])=>new T.Vector3(x,y-.30,z));
+ private blocks=floorSamples.map(([x,y,z])=>new T.Vector3(x,y-.30,z));
+ private frame=new T.Matrix4();
+ private rotation=new T.Quaternion();
+ private tilt=new T.Euler();
+ private origin=new T.Vector3();
+ private unit=new T.Vector3(1,1,1);
+ private peak=0;
+ private budget=0;
+ private scraping=false;
+ private sampled=false;
+
+ clear(){
+   for(const p of this.particles)p.life=0;
+   this.remainder=this.peak=this.budget=0;
+   this.sampled=this.scraping=this.trails.visible=false;
+   this.geometry.setDrawRange(0,0);this.glowGeometry.setDrawRange(0,0);
+ }
+
+ // Same sprung transform as Inspector.placeCar, in metres. Record a brief
+ // contact even when the chassis rebounds before the next rendered frame.
+ sample(cruise:Cruise,pose:ReturnType<Cruise['pose']>,step:number){
+   this.sampled=true;
+   if(cruise.speed<=5 || cruise.recovering)return;
+   const s=cruise.dynamics.suspension;
+   this.origin.set(0,.30-staticDrop+s.heave,0).applyQuaternion(pose.quaternion).add(pose.position);
+   this.origin.y+=rootClearance;
+   this.rotation.setFromEuler(this.tilt.set(s.pitch,0,s.roll,'YXZ')).premultiply(pose.quaternion);
+   this.frame.compose(this.origin,this.rotation,this.unit);
+   this.measure(cruise,this.frame,1,step);
+ }
+
+ private measure(cruise:Cruise,frame:T.Matrix4,scale:number,step:number){
+   let depth=0;
+   for(const block of this.blocks){
+     const p=this.contact.copy(block).applyMatrix4(frame).divideScalar(scale);
+     const height=cruise.track.getSurfaceHeightAt(p);
+     if(height===undefined || height<=p.y)continue;
+     depth=Math.max(depth,height-p.y);
+     if(depth>this.peak){
+       this.peak=depth;
+       this.hit.copy(p);this.hit.y=height+.003;
+       this.forward.set(0,0,1).transformDirection(frame);
+     }
+   }
+   if(depth>0){
+     const severity=Math.min(1,Math.sqrt(depth/.009));
+     this.budget+=step*cruise.speed*severity*(1+3*severity);
+   }
+ }
+
  update(dt:number,cruise:Cruise,chassis:T.Group,scale:number,preview:boolean){
-   if(cruise.recovering){this.clear();return;}
-   if(preview || cruise.status==='idle' || cruise.status==='complete'){
-     if(this.trails.visible)this.particles.forEach(p=>p.life=0);
-     this.trails.visible=false;this.remainder=0;return;
+   if(preview || cruise.recovering || cruise.status==='idle' || cruise.status==='complete'){
+     if(this.trails.visible || this.sampled || this.scraping)this.clear();
+     return;
    }
    if(cruise.status!=='running')return;
    const {track,speed}=cruise;
-   chassis.updateWorldMatrix(true,false);
-   this.forward.set(0,0,1).transformDirection(chassis.matrixWorld);
+   // Include the last pose after integration, without counting its time twice.
    if(speed>5){
-     let depth=0,hit:T.Vector3|undefined;
-     for(const block of this.blocks){
-       const p=this.contact.copy(block).applyMatrix4(chassis.matrixWorld).divideScalar(scale);
-       const height=track.getSurfaceHeightAt(p);
-       if(height!==undefined && height-p.y>depth){depth=height-p.y;hit=this.hit.copy(p);hit.y=height+.001;}
-     }
-     if(hit){
-       const severity=Math.min(1,depth/.012);
-       this.remainder+=Math.min(dt,.05)*speed*severity*(.5+2.5*severity)*(1+.4*cruise.gearbox.brake);
-       while(this.remainder>=1){
-         this.remainder--;
-         const spark=this.particles[this.cursor++%slots];
-         spark.p.copy(hit);spark.life=.12+severity*(.16+Math.random()*.16);spark.bounces=0;
-         spark.v.copy(this.forward).multiplyScalar(speed*(.18+.25*Math.random()));
-         spark.v.x+=Math.random()*3.2-1.6;spark.v.z+=Math.random()*3.2-1.6;spark.v.y=-.2-Math.random()*.8;
-       }
-     }else this.remainder=0;
+     chassis.updateWorldMatrix(true,false);
+     this.measure(cruise,chassis.matrixWorld,scale,this.sampled?0:Math.min(dt,.05));
    }
+   if(this.peak>0){
+     const severity=Math.min(1,Math.sqrt(this.peak/.009));
+     if(!this.scraping)this.remainder=1+Math.floor(5*severity);
+     this.remainder+=this.budget;
+     while(this.remainder>=1){
+       this.remainder--;
+       const spark=this.particles[this.cursor++%slots];
+       spark.p.copy(this.hit);spark.life=.12+severity*(.16+Math.random()*.16);spark.bounces=0;
+       spark.v.copy(this.forward).multiplyScalar(speed*(.18+.25*Math.random()));
+       spark.v.x+=Math.random()*3.2-1.6;spark.v.z+=Math.random()*3.2-1.6;
+       spark.v.y-=.4+Math.random()*1.4;
+     }
+   }else this.remainder=0;
+   this.scraping=this.peak>0;
+   this.peak=this.budget=0;this.sampled=false;
    let count=0;
    for(const spark of this.particles){
      if(spark.life<=0)continue;
@@ -78,12 +124,19 @@ export class SkidSparks {
      const road=track.getSurfaceHeightAt(spark.p);
      if(road!==undefined && spark.p.y<road+.002){
        spark.p.y=road+.002;
-       if(spark.v.y<0){spark.v.y=-spark.v.y*.42;spark.v.x*=.77;spark.v.z*=.77;spark.bounces++;}
+       // Reflect relative to the local road, including uphill or downhill motion.
+       const normal=track.surface?.query(spark.p)?.normal;
+       const incoming=normal?spark.v.dot(normal):spark.v.y;
+       if(incoming<0){
+         if(normal)spark.v.addScaledVector(normal,-1.52*incoming);
+         else spark.v.y=-spark.v.y*.52;spark.v.x*=.77;spark.v.z*=.77;spark.bounces++;}
        if(spark.bounces>3){spark.life=0;continue;}
      }
      const fade=Math.min(1,spark.life/.07);
      this.intensity[count]=fade;
-     this.colors.set([fade,.83*fade,.4*fade,fade*.6,.19*fade,.015*fade],count*6);
+     const c=count*6;
+     this.colors[c]=fade;this.colors[c+1]=.9*fade;this.colors[c+2]=.59*fade;
+     this.colors[c+3]=fade*.64;this.colors[c+4]=.18*fade;this.colors[c+5]=.015*fade;
      spark.p.toArray(this.heads,count*3);
      const i=count++*6;spark.p.toArray(this.positions,i);
      this.positions[i+3]=spark.p.x-spark.v.x*.018;

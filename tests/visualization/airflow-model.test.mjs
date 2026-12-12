@@ -32,7 +32,7 @@ for(const name of ['FL','FR','RL','RR']){
 chassis.updateMatrixWorld(true);const clearance=bodyClearance(chassis).image.data;
 const bytes=readFileSync('public/vehicles/rb22/airflow-boundary.bin'),sdf=new Int16Array(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
 const solve=createFlowSolver([],shapes,clearance,sdf),count=seeds.length*(steps+1)*ribbonVertices;
-const buffers={positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
+const buffers={density:new Float32Array(count),positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
 const state={speed:60,opening:0,beta:0,yawRate:0,time:0,steer:0,frontGap:.03,rearGap:.04,poses,axes,matrices:[],toChassis:chassis.matrixWorld.clone().invert().toArray()};
 test('real RB22 smoke paths remain smooth at tyres and below the nose/floor transition',()=>{
  const p=new T.Vector3(),a=new T.Vector3(),b=new T.Vector3(),u=new T.Vector3(),v=new T.Vector3();let maxTurn=0,location;
@@ -58,4 +58,73 @@ test('baked collision skin matches first-hit outer surfaces of the rendered RB22
   const distance=boundary.distanceAt(hit.point);maximum=Math.max(maximum,Math.abs(distance));samples++;
  }
  assert.ok(samples>100);assert.ok(maximum<.05,`outer collision skin error ${maximum} m`);
+});
+
+test('front outwash recovers while both sidepod streams follow the narrowing RB22 hull',()=>{
+ const ray=new T.Raycaster();
+ for(const speed of [80/3.6,60]){
+  solve({...state,speed},buffers);
+  for(const side of [-1,1]){
+   let attached=0,outside=0;
+   for(const [j,[x,y,inlet]] of seeds.entries()){
+    if(x*side<=0||y<.1)continue;
+    const at=z=>{
+     const i=Math.round((inlet-z)*steps/(inlet+4.55));
+     return new T.Vector3().fromArray(buffers.positions,(j*(steps+1)+i)*ribbonVertices*3);
+    };
+    const mid=at(0);
+    if(side*x>=.8 && side*x<1.1){
+     const shoulder=side*at(1.69).x;
+     assert.ok(shoulder>.95 && shoulder<1.16 && side*mid.x<shoulder && side*mid.x>.8);
+     outside++;
+    }
+    if(mid.y<.18||mid.y>.58||side*mid.x<.58||side*mid.x>.8)continue;
+    ray.set(new T.Vector3(2*side,mid.y,mid.z),new T.Vector3(-side,0,0));
+    const hit=ray.intersectObject(chassis,true)[0];
+    assert.ok(hit);
+    const gap=side*(mid.x-hit.point.x);
+    if(gap>.025 && gap<.20 && side*(mid.x-at(-.7).x)>.04)attached++;
+   }
+   assert.ok(outside>=2 && attached>=6,JSON.stringify({speed,side,outside,attached}));
+  }
+ }
+});
+
+test('steering sweep keeps smoke clear of the rotated tyres, including crown routes',()=>{
+ const up=new T.Vector3(0,1,0),p=new T.Vector3(),offset=new T.Vector3();
+ const hubs=poses.map(pose=>new T.Vector3().fromArray(pose));
+ for(let n=-10;n<=10;n++){
+  const steer=n*.018;
+  const turned=axes.map((axis,i)=>new T.Vector3(...axis).applyAxisAngle(up,i<2?steer:0));
+  solve({...state,speed:26,beta:steer*.29,yawRate:steer*6,steer,axes:turned.map(v=>v.toArray())},buffers);
+  for(let k=0;k<count;k+=ribbonVertices){
+   p.fromArray(buffers.positions,k*3);
+   for(let i=0;i<4;i++){
+    offset.subVectors(p,hubs[i]);
+    if(Math.abs(offset.z)>.55)continue;
+    const axial=offset.dot(turned[i]);
+    const gap=Math.max(Math.abs(axial)-shapes[i][1],offset.addScaledVector(turned[i],-axial).length()-shapes[i][0]);
+    assert.ok(gap>.018,`gap ${gap}, steer ${steer}, probe ${Math.floor(k/((steps+1)*ribbonVertices))}, z ${p.z}`);
+   }
+  }
+ }
+});
+
+test('rolling tread changes the wake and tracer dissipates without losing the free stream',()=>{
+ solve({...state,omega:shapes.map(([r])=>state.speed/r)},buffers);
+ const rolling=buffers.positions.slice();
+ for(const [j,[x]] of seeds.entries()){
+  const begin=j*(steps+1)*ribbonVertices;
+  let last=1;
+  for(let i=0;i<=steps;i++){
+   const k=begin+i*ribbonVertices;
+   const c=buffers.density[k];
+   assert.ok(c>0 && c<=1);
+   last=c;
+   if(Math.abs(x)>1.3 && i<steps/2)assert.ok(Math.abs(buffers.positions[k*3]-x)<.08);
+  }
+  assert.ok(last<.65 && last<buffers.density[begin]);
+ }
+ solve({...state,omega:[0,0,0,0]},buffers);
+ assert.ok(rolling.some((v,k)=>Math.abs(v-buffers.positions[k])>.025));
 });

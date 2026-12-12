@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Tyre} from '../../src/simulation/vehicle/Tyre';
+import {nominalGap} from '../../src/simulation/vehicle/AeroPlatform';
 import {Suspension} from '../../src/simulation/vehicle/Suspension';
 import {TyreSmoke} from '../../src/scene/effects/TyreSmoke';
 import {SkidSparks} from '../../src/scene/effects/SkidSparks';
@@ -45,4 +46,51 @@ test('smoke pool stays bounded and sparks require floor contact, then bounce abo
  assert.equal(sparks.trails.visible,true);
  const pos=sparks.trails.geometry.getAttribute('position');for(let i=0;i<sparks.trails.geometry.drawRange.count;i+=2)assert.ok(pos.getY(i)>=.0019);
  smoke.clear();sparks.clear();assert.equal(smoke.mesh.visible,false);assert.equal(sparks.trails.visible,false);
+});
+
+test('each suspension responds to its own kerb and rebounds, with shared pitch and roll',()=>{
+ const keys=['FL','FR','RL','RR'] as const;
+ for(const key of keys){
+   const s=new Suspension(800,1.75,1.636);
+   for(let i=0;i<12;i++){
+     for(const k of keys)s.sampleRoad(k,k===key ? .028 : 0,1/240);
+     s.step(1/240,0,0,0,0);
+   }
+   for(const k of keys)if(k!==key){
+     assert.equal(s.ground[k],0);
+     assert.ok(s.hub[key]>s.hub[k]+.01);
+   }
+   assert.ok(s.travel[key]>.005);
+   assert.ok(s.roll*(key[1]==='L'?1:-1)>0);
+   for(let i=0;i<180;i++){s.sampleRoad(key,0,1/240);s.step(1/240,0,0,0,0);}
+   assert.ok(Math.abs(s.hub[key])<.0001);
+ }
+ const s=new Suspension(800,1.75,1.636);
+ for(let i=0;i<120;i++)s.step(1/240,70,10,15,0);
+ assert.ok(s.pitch<0 && s.roll>0 && s.heave<0);
+ assert.ok(s.travel.RR>s.travel.RL && s.travel.FR>s.travel.FL);
+});
+
+test('a single shallow skid between frames emits once, leaves dynamics untouched and clears',()=>{
+ const sparks=new SkidSparks(1.25),chassis=new T.Group(),s=new Suspension(800,1.75,1.636);
+ chassis.position.y=.5;
+ const pose={position:new T.Vector3(),quaternion:new T.Quaternion()};
+ const cruise={status:'running',recovering:false,speed:85,dynamics:{suspension:s},
+   track:{getSurfaceHeightAt:(p:T.Vector3)=>p.x>0 && p.z>1 ? nominalGap.front-.0005 : 0}} as any;
+ sparks.sample(cruise,pose,1/240);
+ sparks.update(1/60,cruise,chassis,1.25,false);
+ assert.equal(sparks.trails.visible,false);
+ s.heave=-.001;
+ const before=JSON.stringify(s);
+ sparks.sample(cruise,pose,1/240);
+ assert.equal(JSON.stringify(s),before);
+ s.heave=0;
+ sparks.sample(cruise,pose,1/240);
+ sparks.update(1/60,cruise,chassis,1.25,false);
+ assert.ok(sparks.trails.visible);
+ for(let i=0;i<35;i++)sparks.update(1/60,cruise,chassis,1.25,false);
+ assert.equal(sparks.trails.visible,false);
+ cruise.recovering=true;chassis.position.y=.1;
+ sparks.update(1/60,cruise,chassis,1.25,false);
+ assert.equal(sparks.trails.geometry.drawRange.count,0);
 });

@@ -37,16 +37,18 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
  const poses=Array.from({length:4},()=>new T.Vector4()),axes=Array.from({length:4},()=>new T.Vector3());
  const offset=new T.Vector3(),radial=new T.Vector3(),normal=new T.Vector3();
  const velocity=new T.Vector3(),mid=new T.Vector3(),p=new T.Vector3(),edge=new Float32Array(65);
- const wheelSide=new Float32Array(4),wheelOver=new Uint8Array(4);
+ const spin=new Float32Array(4);
  const previousVelocity=new T.Vector3(),projectionVelocity=new T.Vector3(),boundaryPoint=new T.Vector3(),tangent=new T.Vector3();
  const frame=new RibbonFrame(),incoming=new T.Vector3(),outgoing=new T.Vector3();
  const path=Array.from({length:steps+1},()=>new T.Vector3()),smooth=path.map(()=>new T.Vector3());
+ const overlap=new Float32Array(seeds.length);
+ const diffusion=new Float32Array(steps+1);
  const speeds=new Float32Array(steps+1),travel=new Float32Array(steps+1);
  return (state:FlowState,buffers:FlowBuffers)=>{
    const {speed,opening,beta,frontGap,rearGap,steer}=state;
    if(state.toChassis)toChassis.fromArray(state.toChassis);else toChassis.identity();
    fromChassis.copy(toChassis).invert();
-   for(let i=0;i<4;i++){poses[i].fromArray(state.poses[i]);axes[i].fromArray(state.axes[i]);}
+   for(let i=0;i<4;i++){poses[i].fromArray(state.poses[i]);axes[i].fromArray(state.axes[i]);spin[i]=T.MathUtils.clamp((state.omega?.[i]??speed/shapes[i].x)*shapes[i].x/Math.max(speed,1),0,1.8);}
    meshes.forEach((mesh,i)=>mesh.matrix.fromArray(state.matrices[i]));if(grid)grid.sync(state);else (boundary as ReturnType<typeof flowBoundary>).sync(root);
    const aero=platformForces(speed,opening,frontGap,rearGap,beta);
    const turbulence=Math.max(T.MathUtils.smoothstep(speed,25,65),T.MathUtils.smoothstep(Math.abs(steer),.08,.28)*T.MathUtils.smoothstep(speed,8,25));
@@ -54,7 +56,7 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
    const rotation=T.MathUtils.clamp((state.yawRate??0)/Math.max(8,speed),-.09,.09);
    const phase=(state.time??0)*.7;
    const incident=Math.tan(T.MathUtils.clamp(beta,-.22,.22));
-   let axialRatio=1;
+   let axialRatio=1,mixing=0;
    // Wake deficit from drag momentum, using an expanding Gaussian pair.
    const dragArea=speed>.01?aero.drag/(.5*1.225*speed*speed):0;
    // Bernoulli edge speed derived from tunnel pressure taps; resample once per field update.
@@ -86,19 +88,28 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
      const side=x>=0?1:-1;
      const sidepod=Math.exp(-Math.pow((Math.abs(x)-.62)/.23,2)-((z+.35)/1.05)**2-((y-.55)/.3)**2);
      vy-=.13*sidepod;forward+=.18*sidepod;
-     vx+=side*.08*aero.frontWing*Math.exp(-Math.pow((z-2.18)/.6,2)-((Math.abs(x)-.83)/.28)**2-((y-.3)/.4)**2);
+     vx+=side*.036*aero.frontWing*Math.exp(-Math.pow((z-2.18)/.6,2)-((Math.abs(x)-.83)/.28)**2-((y-.3)/.4)**2);
      const spine=Math.exp(-Math.pow((y-.91)/.25,2)-((z+.75)/1.1)**2);
      vx-=x*.10*spine;
 
-     const wheelDistance=1.69-z;
-     const wheelCentre=side*.77-wheelDistance*(incident+rotation*1.69+.35*Math.sin(steer));
+     // Convect the velocity deficit with the local relative wind. Steering
+     // skews the wake only near the wheel, not along the entire car.
      let wheelLoss=0;
-     if(wheelDistance>.32){
-       const t=wheelDistance-.32;
-       const spread=.17+.09*t;
-       wheelLoss=.47*(1-Math.exp(-t/.09))*Math.exp(-t/1.65
-         -.5*((x-wheelCentre)/spread)**2-.5*((y-.37)/(.24+.045*t))**2);
-       forward-=wheelLoss;
+     mixing=0;
+     for(let i=0;i<4;i++){
+       const hub=poses[i],age=hub.z-z-.31;
+       if(age<=0 || Math.abs(x-hub.x)>1.35)continue;
+       const skew=(incident+rotation*(hub.z-age*.5))*age-.13*axes[i].z*(1-Math.exp(-age*3));
+       const spread=shapes[i].y+.095*age;
+       const dx=(x-hub.x+skew)/spread,dy=(y-hub.y)/(.24+.07*age);
+       const wake=(1-Math.exp(-age*6))*Math.exp(-age/1.7-.5*(dx*dx+dy*dy));
+       const loss=(.34+.095*spin[i])*wake;
+       if(i<2)wheelLoss+=loss;
+       forward-=loss;
+       mixing+=wake*(.6+.4*spin[i]);
+       // Entrain air along the wake edges and carry tread rotation downstream.
+       vx-=wake*(.29*dx+.055*spin[i]*dy*side);
+       vy+=wake*spin[i]*(.115-.055*dx*dx);
      }
      function rollUp(start:number,offset:number,height:number,radius:number,length:number,circulation:number){
        const age=start-z;
@@ -152,24 +163,43 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
        radial.copy(offset).addScaledVector(axis,-axial);
        const r=radial.length(),qAxial=Math.abs(axial)-shape.y,qRadial=r-shape.x;
        const distance=Math.hypot(Math.max(0,qAxial),Math.max(0,qRadial))+Math.min(0,Math.max(qAxial,qRadial));
-       if(distance<.42 && distance>-.4){
+       if(distance<.23 && distance>-.4){
          radial.multiplyScalar(1/Math.max(r,.001));
          if(qAxial>0 && qRadial>0)normal.copy(axis).multiplyScalar(Math.sign(axial)*qAxial).addScaledVector(radial,qRadial).normalize();
          else normal.copy(qAxial>qRadial?axis:radial).multiplyScalar(qAxial>qRadial?Math.sign(axial)||1:1);
          const inward=velocity.dot(normal);
-         if(inward<0)velocity.addScaledVector(normal,-inward*(1-T.MathUtils.smoothstep(distance,.07,.42)));
-         // Deflect upstream flow toward the top and outer shoulder before contact.
-         const influence=Math.exp(-Math.max(0,distance-.06)/.12)*(1-T.MathUtils.smoothstep(distance,.32,.42));
-         if(point.z>wheel.z){velocity.y+=.065*influence;velocity.x+=Math.sign(wheel.x)*.10*influence;}
-         // Low streams must go around the shoulder, never into the contact wedge.
-         if(point.y<wheel.y-.16){velocity.addScaledVector(axis,(Math.sign(axial)||Math.sign(wheel.x))*.55*influence);velocity.y=Math.max(0,velocity.y);}
-
+         if(inward<0)velocity.addScaledVector(normal,-inward*(1-T.MathUtils.smoothstep(distance,.025,.23)));
+         // Rolling about +X carries the upstream tread down and the top
+         // forward. Only the tangential component acts on nearby air.
+         const entrain=.18*spin[i]*Math.exp(-Math.max(0,distance)/.065);
+         velocity.addScaledVector(normal.crossVectors(axis,radial),entrain);
+         if(point.y<wheel.y-.16)velocity.y=Math.max(0,velocity.y);
        }
-       const age=wheel.z-point.z;
-       if(age> .36){
-         const spread=.20+.1*age;
-         velocity.z*=1-.20*Math.exp(-age/1.5-((point.x-wheel.x)/spread)**2-((point.y-wheel.y)/spread)**2);
+       // Smooth pressure gradient on the incoming face. Both escape
+       // directions are available, including the space over the crown.
+       const dz=point.z-wheel.z;
+       if(dz>0 && dz<1.35){
+         const lateral=axial-axis.z*dz, height=point.y-wheel.y;
+         const across=lateral/(shape.y+.095),above=height/shape.x;
+         const pressure=Math.exp(-((dz-.42)**2)/.215-across*across-.85*above*above);
+         velocity.x+=.46*pressure*Math.tanh(5*across);
+         velocity.y+=.56*pressure*T.MathUtils.smoothstep(above,.08,.85);
        }
+     }
+     if(grid && z<1.45 && z> -1.48 && Math.abs(x)>.22 && y<.8){
+       // Follow the local surface slope only in the near field. Relax
+       // attachment on the receding ramp where the flow can separate.
+       const surface=grid.shoulder(point);
+       const gap=Math.abs(x)-surface;
+       const weight=Math.exp(-Math.max(0,gap)/.20)*T.MathUtils.smoothstep(surface,.19,.42)
+         *T.MathUtils.smoothstep(1.45-z,0,.6)*T.MathUtils.smoothstep(z,-1.48,-.95);
+       const slope=grid.slope(point);
+       const pressure=T.MathUtils.clamp((.049-gap)*1.9,0,.32);
+       velocity.x+=side*weight*(pressure+T.MathUtils.clamp(slope,-.26,.40)*.82);
+       const ramp=Math.exp(-(((z+.47)/.57)**2)-(((Math.abs(x)-.68)/.21)**2)-(((y-.42)/.26)**2));
+       velocity.x-=side*.17*ramp;
+       velocity.y-=.12*ramp;
+       mixing+=weight*Math.max(0,-slope);
      }
      // Query boundary direction without moving the integration sample.
      boundaryPoint.copy(point);boundary.repel(boundaryPoint,velocity);
@@ -183,25 +213,18 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
        for(let i=0;i<4;i++){
          const wheel=poses[i],axis=axes[i],shape=shapes[i];
          const dz=point.z-wheel.z,dy=point.y-wheel.y;
-         const radius=shape.x+.075;
-         if(wheelOver[i]){
-           const reach=radius+shape.y*Math.abs(axis.z);
-           if(Math.abs(dz)>reach+.35||Math.abs(point.x-wheel.x)>shape.y+.12)continue;
-           // Smooth upper shoulder rather than switching between cylinder normals.
-           const top=wheel.y+Math.sqrt(Math.max(.002,radius*radius-Math.min(radius*radius-.002,dz*dz)));
-           const influence=1-T.MathUtils.smoothstep(Math.abs(dz),reach-.12,reach+.35);
-           const delta=top-point.y;
-           point.y+=.5*(delta+Math.sqrt(delta*delta+.000025))*influence;
-         }else{
-           if(Math.abs(dy)>radius)continue;
-           const reach=Math.sqrt(Math.max(0,radius*radius-dy*dy))+shape.y*Math.abs(axis.z);
-           if(Math.abs(dz)>reach+.40)continue;
-           const sign=wheelSide[i];
-           const face=wheel.x+(sign*(shape.y+.075)-axis.y*dy-axis.z*dz)/axis.x;
-           const delta=sign*(face-point.x);
-           const influence=1-T.MathUtils.smoothstep(Math.abs(dz),reach+.02,reach+.40);
-           point.x+=sign*.5*(delta+Math.sqrt(delta*delta+.000025))*influence;
-         }
+         const radius=shape.x+.071;
+         if(Math.abs(dz)>radius+shape.y*Math.abs(axis.z)+.18 || Math.abs(dy)>radius)continue;
+         const axial=(point.x-wheel.x)*axis.x+axis.y*dy+axis.z*dz;
+         const sideRoom=shape.y+.071-Math.abs(axial);
+         if(sideRoom<=0)continue;
+         const along=dz-axis.z*axial;
+         const topRoom=Math.sqrt(Math.max(0,radius*radius-along*along))-dy;
+         const reach=Math.sqrt(Math.max(0,radius*radius-dy*dy));
+         const weight=1-T.MathUtils.smoothstep(Math.abs(along),reach,reach+.18);
+         // Nearest accessible face at this station. No inlet-based route.
+         if(dy>0 && topRoom<sideRoom)point.y+=Math.max(0,topRoom)*weight;
+         else point.x+=(Math.sign(axial)||1)*sideRoom*weight/axis.x;
        }
        if(body&&pass===0){projectionVelocity.set(0,0,0);boundary.repel(point,projectionVelocity);}
        point.z=station;point.y=Math.max(.025,point.y);
@@ -210,11 +233,8 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
    let index=0,probe=0;
    for(const [x,y,inlet] of seeds){
      const underfloor=y<.1,seedPhase=probe++*2.399;
-     for(let w=0;w<4;w++){
-       wheelSide[w]=Math.sign((x-poses[w].x)*axes[w].x)||Math.sign(poses[w].x);
-       wheelOver[w]=y>poses[w].y+.20&&Math.abs(x-poses[w].x)<shapes[w].y+.1?1:0;
-     }
      const step=(inlet+4.55)/steps;
+     let variance=.005,concentration=1;
      if(underfloor){
        // A separate channel field: external tyre/body exclusion must never push
        // Venturi flow outside the floor. Sample the actual underside silhouette.
@@ -226,7 +246,7 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
          channelPoint.set(x,.04,z).applyMatrix4(toChassis);
          const row=Math.max(0,Math.min(159,Math.floor((channelPoint.z+3)/6*160)));
          const side=x<0?-1:1,edge=floorWidth(channelPoint.z,side);
-         const shoulder=1-.24*Math.exp(-(((Math.abs(z)-1.69)/.38)**2));
+         const shoulder=1-(z>0 ? .245 : .20)*Math.exp(-(((Math.abs(z)-1.69)/.49)**2));
          const width=Math.max(.15,Math.min(.70,edge))*shoulder;
          // Pressure imbalance displaces confined flow gradually. Bounded normalized
          // coordinates keep the plume on its side of the plank even at large yaw.
@@ -244,17 +264,35 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
          else channelPoint.applyMatrix4(fromChassis);
          const gap=Math.max(.012,ceiling);
          p.set(channelPoint.x,.011+(gap-.011)*(.38+.12*Math.sin(seedPhase)+.20*diffuser+.035*turbulence*Math.sin(z*1.3+seedPhase-phase)),z);
-         p.x+=wake*(side*.12-incident*.55-rotation*.7+.035*turbulence*Math.sin(z*1.5+seedPhase-phase));p.y+=wake*(.10+.045*Math.sin(z*2+side))*(1-.5*opening);
+         // Release the last confined cross-section into the wake. Keep
+         // individual exit positions, advect with yaw and entrain upward.
+         if(z< -2.7 && i>0){
+           const last=path[i-1],depth=-2.7-z;
+           const fraction=T.MathUtils.clamp((Math.abs(last.x)-.14)/.55,0,1);
+           const entrain=1-Math.exp(-depth*4);
+           const roll=turbulence*Math.sin(depth*3.1+seedPhase-phase);
+           const lateral=side*(.035+.19*fraction+.055*roll)-localIncidence;
+           const lift=(.10+.20*(1-fraction)+.064*roll)*(1-.24*opening);
+           p.x=last.x+step*lateral*entrain;
+           p.y=last.y+step*lift*entrain;
+         }
          const load=T.MathUtils.clamp((aero.frontFloor+aero.rearFloor)*.5,.25,1.5);
          const imbalance=T.MathUtils.clamp(1-side*localIncidence*1.8,.65,1.35);
+         diffusion[i]=.06+.22*diffuser+1.1*wake;
          path[i].copy(p);speeds[i]=1+.65*load*imbalance*Math.exp(-(((z+.2)/1.3)**2))+.18*diffuser-.35*wake;
          travel[i]=distance;distance+=step/speeds[i];
        }
      }
 
-     p.set(x,y,inlet);let upstreamMetres=0;previousVelocity.set(-incident,0,-1).normalize();
+     // Trace the free stream back from the front axle to the inlet.
+     // This keeps smoke sampling balanced when the car turns under the air.
+     const axle=poses[0].z;
+     const drift=(inlet-axle)*(incident+.5*rotation*(inlet+axle));
+     p.set(x+.85*drift,y,inlet);
+     let upstreamMetres=0;previousVelocity.set(-incident-rotation*inlet,0,-1).normalize();
      if(!underfloor)for(let i=0;i<=steps;i++){
        project(p);path[i].copy(p);field(p);
+       diffusion[i]=mixing;
        speeds[i]=axialRatio*velocity.length();travel[i]=upstreamMetres;
        mid.copy(p).addScaledVector(velocity,step*.5);field(mid);
        velocity.normalize();
@@ -266,14 +304,18 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
        p.addScaledVector(velocity,step/dz);p.z=inlet-(i+1)*step;
        upstreamMetres+=step/axialRatio;
      }
+     // Spread the wheel turning impulse over the approach. A wider stencil
+     // for the detached flow avoids tracing the squared-off tyre shoulders.
+     const outwash=Math.abs(x)>=.8 && !underfloor;
      // Project early smoothing passes; finish with unconstrained smoothing to avoid
      // reintroducing wheel-boundary corners. Shader clearance fades the ribbon skin.
      // Geometry tangents below are derived from this final path, not the raw field.
      for(let pass=0;pass<(underfloor?16:28);pass++){
        smooth[0].copy(path[0]);smooth[steps].copy(path[steps]);
        for(let i=1;i<steps;i++){
-         smooth[i].copy(path[i-1]).addScaledVector(path[i],4).add(path[i+1]).multiplyScalar(1/6);
-         if(!underfloor&&pass<12)project(smooth[i],pass===11);
+         const stride=!underfloor && (outwash || pass>=12) && pass<22 && i>1 && i<steps-1 ? 2 : 1;
+         smooth[i].copy(path[i-stride]).addScaledVector(path[i],4).add(path[i+stride]).multiplyScalar(1/6);
+         if(!underfloor&&pass<22)project(smooth[i],pass===11);
        }
        for(let i=0;i<=steps;i++)path[i].copy(smooth[i]);
      }
@@ -285,7 +327,7 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
        // Limit cross-section width to local bend radius: adjacent strips cannot
        // fold across the inside of a tight turn even near a sharp wing edge.
        const span=Math.max(.002,Math.min(incoming.length()||.1,outgoing.length()||.1));
-       let width=underfloor?(.078+.028*(.5+.5*Math.sin(seedPhase))+.038*T.MathUtils.smoothstep(i/steps,.2,1))*(1+.10*Math.sin(travel[i]*1.2+seedPhase-phase)):Math.min(.14+.085*T.MathUtils.smoothstep(i/steps,0,1),.32*span/Math.max(.008,turn));
+       let width=underfloor?(.078+.028*(.5+.5*Math.sin(seedPhase))+.038*T.MathUtils.smoothstep(i/steps,.2,1))*(1+.10*Math.sin(travel[i]*1.2+seedPhase-phase)):Math.min((outwash ? .131 : .092)+.013*Math.sin(seedPhase)+.086*T.MathUtils.smoothstep(-path[i].z,1.55,4.4),.32*span/Math.max(.008,turn));
        if(underfloor && path[i].z<2.25 && path[i].z> -2.7){
          channelPoint.copy(path[i]).applyMatrix4(toChassis);
          const row=Math.max(0,Math.min(159,Math.floor((channelPoint.z+3)/6*160)));
@@ -293,11 +335,43 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
          const room=Math.min(channelPoint.x-lo,hi-channelPoint.x,Math.abs(channelPoint.x)-.14);
          width=Math.min(width,Math.max(.008,room-.012));
        }
+       // Advect a Gaussian smoke cross-section. Eddy mixing increases
+       // variance and dilutes tracer mass along the actual transit time.
+       const ds=i===0?0:travel[i]-travel[i-1];
+       const eddy=diffusion[i]+T.MathUtils.smoothstep(-path[i].z,2.1,3.7);
+       variance+=ds*(.00052+.0055*eddy);
+       concentration*=Math.exp(-ds*(.028+.26*eddy));
+       if(!underfloor || path[i].z< -2.7)width*=Math.min(1.72,Math.sqrt(variance/.005));
+       const density=concentration*Math.sqrt(.005/variance);
        for(let j=0;j<ribbonVertices;j++){
+         buffers.density[index]=density;
          frame.normal.toArray(buffers.frames,index*4);buffers.frames[index*4+3]=width;
          const k=index*3;buffers.transit[index]=travel[i];buffers.ratios[index]=speeds[i];
          path[i].toArray(buffers.positions,k);tangent.toArray(buffers.directions,k);index++;
        }
+     }
+   }
+   // Normalize overlapping smoke samples in physical cross-sections.
+   // Nearby tubes sample the same plume and should not add full opacity.
+   const stride=(steps+1)*ribbonVertices;
+   const {positions,density}=buffers;
+   for(let i=0;i<=steps;i++){
+     overlap.fill(1);
+     const start=i*ribbonVertices;
+     for(let a=0;a<seeds.length;a++){
+       const k=3*(start+a*stride);
+       for(let b=0;b<a;b++){
+         const l=3*(start+b*stride);
+         const dx=positions[k]-positions[l];
+         if(Math.abs(dx)>.16)continue;
+         const dy=positions[k+1]-positions[l+1];
+         const weight=1-dx*dx/.0256-dy*dy/.04;
+         if(weight>0){overlap[a]+=weight*weight;overlap[b]+=weight*weight;}
+       }
+     }
+     for(let a=0;a<seeds.length;a++){
+       const k=start+a*stride;
+       density.fill(density[k]/Math.sqrt(overlap[a]),k,k+ribbonVertices);
      }
    }
    return buffers;

@@ -19,7 +19,7 @@ car.updateMatrixWorld(true);const parts=[];
 chassis.traverse(o=>{if(o instanceof T.Mesh&&!o.material.transparent)parts.push({positions:o.geometry.getAttribute('position').array,indices:Uint32Array.from(o.geometry.index.array),matrix:o.matrixWorld.toArray()});});
 const start=performance.now(),clearance=bodyClearance(chassis).image.data;
 const solve=createFlowSolver(parts,Array.from({length:4},()=>[.35,.18]),clearance,new Int16Array(new Uint8Array(readFileSync('public/vehicles/rb22/airflow-boundary.bin')).buffer)),initMs=performance.now()-start;
-const count=seeds.length*(steps+1)*ribbonVertices,buffers={positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
+const count=seeds.length*(steps+1)*ribbonVertices,buffers={density:new Float32Array(count),positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
 const state={speed:60,opening:0,beta:0,yawRate:0,time:0,steer:0,frontGap:.03,rearGap:.04,poses:[[-.77,.35,1.69,0],[.77,.35,1.69,0],[-.77,.35,-1.69,0],[.77,.35,-1.69,0]],axes:Array.from({length:4},()=>[1,0,0]),matrices:parts.map(p=>p.matrix)};
 const times=[];
 for(let i=0;i<8;i++){const t=performance.now();solve(state,buffers);times.push(performance.now()-t);state.beta=.04;state.yawRate=.3;state.time+=.1;}

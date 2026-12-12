@@ -1,10 +1,11 @@
+import layout from '../../../vehicles/rb22/rig/airflow-boundary.json';
 import wheelRig from '../../../vehicles/rb22/rig/wheels.json';
 import {steps,seeds,ribbonVertices} from './FlowLayout';
 import type {FlowState,FlowBuffers,FlowResult,FlowRequest} from './FlowProtocol';
 import {bodyClearance} from './FlowClearance';
 import * as T from 'three';
 
-export function createAirflow(chassis:T.Group){
+export function createAirflow(chassis:T.Group,renderer:T.WebGLRenderer){
  const worker=new Worker(new URL('./flow.worker.ts',import.meta.url),{type:'module'});
  const wheelKeys=['FL','FR','RL','RR'] as const;
  const shapes=wheelKeys.map(key=>{
@@ -24,45 +25,53 @@ export function createAirflow(chassis:T.Group){
    return new T.Vector2(rig.radius,Number.isFinite(high-low)?(high-low)/2:.22);
  });
  const clearance=bodyClearance(chassis);
+ // The bake is contiguous along Z. Swizzle texture coordinates instead of
+ // transposing the volume. Encode the near-surface band at 1 mm per byte.
+ const hull=layout.volumes[0], [nx,ny,nz]=hull.size;
+ const skin=new T.Data3DTexture(new Uint8Array(hull.length),nz,ny,nx);
+ skin.format=T.RedFormat;skin.minFilter=skin.magFilter=T.LinearFilter;
+ const origin=new T.Vector3().fromArray(hull.min);origin.y-=layout.modelOriginY;
  const count=seeds.length*(steps+1)*ribbonVertices;
  const positions=new Float32Array(count*3),directions=new Float32Array(count*3);
- const coords:number[]=[],indices:number[]=[],underfloor:number[]=[];
+ const coords:number[]=[],indices:number[]=[],underfloor:number[]=[],outwash:number[]=[];
  seeds.forEach((_,j)=>{
    const base=j*(steps+1)*ribbonVertices;
    for(let i=0;i<=steps;i++){
-     for(const side of [-1,1,-2,2]){coords.push(side,i/steps,j);underfloor.push(seeds[j][1]<.1?1:0);}
+     for(const side of [-1,1,-2,2]){coords.push(side,i/steps,j);underfloor.push(seeds[j][1]<.1?1:0);outwash.push(Math.abs(seeds[j][0])>=.8 && seeds[j][1]>=.1?1:0);}
      if(i<steps)for(const sheet of [0,2]){const a=base+i*ribbonVertices+sheet,b=a+ribbonVertices;indices.push(a,a+1,b,b,a+1,b+1);}
    }
  });
  const geometry=new T.BufferGeometry();
  const pos=new T.BufferAttribute(positions,3).setUsage(T.DynamicDrawUsage);
  const dir=new T.BufferAttribute(directions,3).setUsage(T.DynamicDrawUsage);
+ geometry.setAttribute('outwash',new T.Float32BufferAttribute(outwash,1));
  geometry.setAttribute('underfloor',new T.Float32BufferAttribute(underfloor,1));geometry.setAttribute('position',pos);geometry.setAttribute('direction',dir);
- const previous=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage),ratios=new T.BufferAttribute(new Float32Array(count),1).setUsage(T.DynamicDrawUsage);
+ const previous=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
  const previousDirection=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
  const frameAttribute=new T.BufferAttribute(new Float32Array(count*4),4).setUsage(T.DynamicDrawUsage);
  const previousFrame=new T.BufferAttribute(new Float32Array(count*4),4).setUsage(T.DynamicDrawUsage);
  geometry.setAttribute('frame',frameAttribute);geometry.setAttribute('previousFrame',previousFrame);
  geometry.setAttribute('previousDirection',previousDirection);
- geometry.setAttribute('previous',previous);geometry.setAttribute('ratio',ratios);
+ geometry.setAttribute('previous',previous);
  geometry.setAttribute('flow',new T.Float32BufferAttribute(coords,3));geometry.setIndex(indices);
- // Travel coordinate in free-stream metres: integral dz / (Uz / Uinf).
- const transit=new T.BufferAttribute(new Float32Array(count),1).setUsage(T.DynamicDrawUsage);
- const previousTransit=new T.BufferAttribute(new Float32Array(count),1).setUsage(T.DynamicDrawUsage);
- const previousRatio=new T.BufferAttribute(new Float32Array(count),1).setUsage(T.DynamicDrawUsage);
- geometry.setAttribute('previousTransit',previousTransit);geometry.setAttribute('previousRatio',previousRatio);geometry.setAttribute('transit',transit);
- const uniforms={blend:{value:1},wheelShape:{value:shapes},wheelAxis:{value:wheelKeys.map(k=>new T.Vector3().fromArray(wheelRig.wheels[k].axis))},wheelPose:{value:Array.from({length:4},()=>new T.Vector4())},toChassis:{value:new T.Matrix4()},clearance:{value:clearance},advection:{value:0},exposure:{value:0},signal:{value:0}};
+ // Pack travel, relative speed and concentration into one attribute per
+ // snapshot so the shader also fits WebGL's minimum attribute budget.
+ const transport=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
+ const previousTransport=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
+ geometry.setAttribute('transport',transport);
+ geometry.setAttribute('previousTransport',previousTransport);
+ const uniforms={skin:{value:skin},skinOrigin:{value:origin},cellSize:{value:layout.spacing},blend:{value:1},wheelShape:{value:shapes},wheelAxis:{value:wheelKeys.map(k=>new T.Vector3().fromArray(wheelRig.wheels[k].axis))},wheelPose:{value:Array.from({length:4},()=>new T.Vector4())},toChassis:{value:new T.Matrix4()},clearance:{value:clearance},advection:{value:0},exposure:{value:0},signal:{value:0}};
  const material=new T.ShaderMaterial({uniforms,side:T.DoubleSide,transparent:true,forceSinglePass:true,depthWrite:false,
  vertexShader:`
- uniform mat4 toChassis;uniform sampler2D clearance;uniform float exposure;attribute float underfloor;varying float floorRoom;varying float floorStream;attribute vec3 direction,flow,previous,previousDirection;attribute vec4 frame,previousFrame;
+ uniform mat4 toChassis;uniform sampler2D clearance;uniform float exposure;attribute float underfloor,outwash;varying float detached;varying float continuity;varying float floorStream;attribute vec3 direction,flow,previous,previousDirection;attribute vec4 frame,previousFrame;
  varying float ribbonFacing;
- attribute float ratio;uniform float blend;varying float localSpeed;
- attribute float transit,previousTransit,previousRatio;
+ attribute vec3 transport,previousTransport;uniform float blend;varying float localSpeed;
+
  varying vec3 localPoint;
  varying float travel;
  varying vec3 trace;
  void main(){
-   trace=vec3(sign(flow.x),flow.yz);travel=mix(previousTransit,transit,blend);localSpeed=mix(previousRatio,ratio,blend);vec3 centre=mix(previous,position,blend);
+   trace=vec3(sign(flow.x),flow.yz);vec3 tracer=mix(previousTransport,transport,blend);travel=tracer.x;localSpeed=tracer.y;vec3 centre=mix(previous,position,blend);
 
    vec4 eye=modelViewMatrix*vec4(centre,1.);
    vec3 tangent=normalize(mix(previousDirection,direction,blend));
@@ -72,7 +81,11 @@ export function createAirflow(chassis:T.Group){
    float width=transported.w;
    width=min(width,max(.001,centre.y-.011)/max(.001,abs(localAxis.y)));
    vec3 localOffset=localAxis*sign(flow.x)*width;
-   localPoint=centre+localOffset;floorRoom=1.;floorStream=underfloor;
+   localPoint=centre+localOffset;floorStream=underfloor;detached=outwash;
+   // At a flow separation, dissolve the displaced portion during interpolation
+   // instead of drawing a solid sweep through the cockpit or rear wing.
+   float separation=smoothstep(.14,.40,length(position-previous));
+   continuity=tracer.z*(1.-separation*4.*blend*(1.-blend));
    // Do not snap individual ribbon vertices to a nearest-neighbour height map.
    // The solver bounds the channel centre; fragments fade at the actual skin.
    eye=modelViewMatrix*vec4(localPoint,1.);
@@ -82,7 +95,8 @@ export function createAirflow(chassis:T.Group){
    ribbonFacing=.65+.35*abs(dot(surfaceNormal,normalize(-eye.xyz)));
    gl_Position=projectionMatrix*eye;
  }`,fragmentShader:`
- varying float floorRoom;varying float floorStream;uniform vec4 wheelPose[4];uniform vec3 wheelAxis[4];uniform vec2 wheelShape[4];uniform mat4 toChassis;uniform sampler2D clearance;
+ uniform highp sampler3D skin;uniform vec3 skinOrigin;uniform float cellSize;
+ varying float detached;varying float continuity;varying float floorStream;uniform vec4 wheelPose[4];uniform vec3 wheelAxis[4];uniform vec2 wheelShape[4];uniform mat4 toChassis;uniform sampler2D clearance;
  uniform float advection,exposure,signal;varying float localSpeed;varying float ribbonFacing;
  varying vec3 localPoint;
  varying float travel;
@@ -112,9 +126,13 @@ export function createAirflow(chassis:T.Group){
    }
    vec3 body=(toChassis*vec4(localPoint,1.)).xyz;
    vec2 cell=body.xz/vec2(2.4,6.)+.5;
-   if(all(greaterThanEqual(cell,vec2(0.))) && all(lessThan(cell,vec2(1.)))){
-     vec2 bounds=texture2D(clearance,cell).rg;
-     clearanceFade*=mix(smoothstep(-.003,.02,max(bounds.x-body.y,body.y-bounds.y)),smoothstep(.001,.004,bounds.x-body.y),floorStream);
+   if(floorStream>.5){
+     if(all(greaterThanEqual(cell,vec2(0.))) && all(lessThan(cell,vec2(1.))))
+       clearanceFade*=smoothstep(.001,.004,texture2D(clearance,cell).r-body.y);
+   }else{
+     vec3 sampleUV=((body-skinOrigin).zyx/cellSize+.5)/vec3(textureSize(skin,0));
+     if(all(greaterThanEqual(sampleUV,vec3(0.))) && all(lessThan(sampleUV,vec3(1.))))
+       clearanceFade*=smoothstep(128.,149.,texture(skin,sampleUV).r*255.);
    }
    if(clearanceFade<.001 || localPoint.y<0.)discard;
    vec2 uv=vec2(travel-advection,trace.x*1.8+trace.z*11.);
@@ -130,17 +148,22 @@ export function createAirflow(chassis:T.Group){
    float density=(.64*column+.36*fringe)*(.68+.32*wisps);
    float seedPhase=hash(vec2(trace.z,3.17));
    float fade=smoothstep(.015*seedPhase,.13+.09*seedPhase,trace.y)*(1.-smoothstep(.62+.10*seedPhase,1.,trace.y));
+   // At the shoulders several tubes overlap in projection. Diffuse and
+   // attenuate this smoke as it mixes downstream of the front wheels.
+   float mixing=smoothstep(.19,.46,trace.y);
+   density*=mix(1.,(.57-.15*mixing)*(.74+.32*billow),detached);
    vec3 tint=mix(vec3(.15,.42,.70),vec3(.72,.80,.88),smoothstep(.25,1.2,localSpeed));
    tint=mix(tint,vec3(1.,.43,.22),smoothstep(1.15,1.8,localSpeed)*(1.-floorStream));
-   tint=mix(tint,vec3(.10,.42,.95),floorStream*.85);
-   gl_FragColor=vec4(tint,floorRoom*ribbonFacing*clearanceFade*signal*fade*density*(.29+.06*clamp(localSpeed,0.,1.8)));
+   tint=mix(tint,vec3(.20,.48,.84),floorStream*.64);
+   gl_FragColor=vec4(tint,continuity*ribbonFacing*clearanceFade*signal*fade*density*(mix(.195,.14,floorStream)+.05*clamp(localSpeed,0.,1.8)));
    #include <colorspace_fragment>
  }`});
+ geometry.setDrawRange(0,0);
  const mesh=new T.Mesh(geometry,material);mesh.name='Wind tunnel smoke';mesh.visible=false;mesh.frustumCulled=false;mesh.raycast=()=>{};
  let elapsed=Infinity,pending=false,received=false,disposed=false,ready=false;
  let latest:FlowState|undefined;
  let smoothSpeed=0,smoothOpening=0,smoothBeta=0,smoothSteer=0,smoothYawRate=0,flowTime=0,appearance=0;
- let buffers:FlowBuffers|undefined={positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
+ let buffers:FlowBuffers|undefined={density:new Float32Array(count),positions:new Float32Array(count*3),directions:new Float32Array(count*3),frames:new Float32Array(count*4),transit:new Float32Array(count),ratios:new Float32Array(count)};
  let shownAt=0;
  const stats={solveMs:0,updates:0,localRatio:1,firstFrameMs:-1};
  worker.onmessage=({data}:{data:FlowResult})=>{
@@ -163,13 +186,17 @@ export function createAirflow(chassis:T.Group){
    }
    currentFrame.set(data.frames);frameAttribute.needsUpdate=previousFrame.needsUpdate=true;
    current.set(data.positions);currentDir.set(data.directions);
-   for(const [prev,now,next] of [[previousTransit,transit,data.transit],[previousRatio,ratios,data.ratios]] as const){
-     const a=prev.array as Float32Array,b=now.array as Float32Array;
-     for(let i=0;i<a.length;i++)a[i]=received?a[i]+(b[i]-a[i])*uniforms.blend.value:next[i];
-     prev.needsUpdate=true;
+   const before=previousTransport.array,now=transport.array;
+   if(received)for(let i=0;i<now.length;i++)before[i]+=(now[i]-before[i])*uniforms.blend.value;
+   for(let i=0;i<count;i++){
+     now[3*i]=data.transit[i];
+     now[3*i+1]=data.ratios[i];
+     now[3*i+2]=data.density[i];
    }
-   (transit.array as Float32Array).set(data.transit);(ratios.array as Float32Array).set(data.ratios);
-   pos.needsUpdate=previous.needsUpdate=previousDirection.needsUpdate=dir.needsUpdate=transit.needsUpdate=ratios.needsUpdate=true;
+   if(!received)before.set(now);
+   pos.needsUpdate=previous.needsUpdate=previousDirection.needsUpdate=dir.needsUpdate=true;
+   transport.needsUpdate=previousTransport.needsUpdate=true;
+   if(!received)geometry.setDrawRange(0,geometry.index!.count);
    uniforms.blend.value=0;received=true;pending=false;buffers=data;stats.solveMs=data.solveMs;stats.updates++;
  };
  worker.onerror=event=>{pending=false;console.error('Airflow worker:',event.message);};
@@ -177,7 +204,7 @@ export function createAirflow(chassis:T.Group){
  function submit(){
    if(!ready||pending||!buffers||!latest||disposed)return;
    const request:FlowRequest={type:'step',state:latest,buffers};
-   pending=true;worker.postMessage(request,[buffers.positions.buffer,buffers.directions.buffer,buffers.frames.buffer,buffers.transit.buffer,buffers.ratios.buffer]);buffers=undefined;
+   pending=true;worker.postMessage(request,[buffers.density.buffer,buffers.positions.buffer,buffers.directions.buffer,buffers.frames.buffer,buffers.transit.buffer,buffers.ratios.buffer]);buffers=undefined;
  }
  // Fetch and pre-integrate once at model load, even when the display is hidden.
  // Reopening uses the resident full-length field and never waits for particles.
@@ -186,15 +213,19 @@ export function createAirflow(chassis:T.Group){
    return response.arrayBuffer();
  }).then(buffer=>{
    if(disposed)return;
-   const init:FlowRequest={type:'init',parts:[],shapes:shapes.map(s=>s.toArray()),clearance:clearance.image.data as Float32Array,distance:new Int16Array(buffer)};
+   const distances=new Int16Array(buffer),bytes=skin.image.data;
+   for(let i=0;i<hull.length;i++)bytes[i]=Math.max(0,Math.min(255,128+distances[hull.offset+i]));
+   skin.needsUpdate=true;renderer.initTexture(skin);
+   const init:FlowRequest={type:'init',parts:[],shapes:shapes.map(s=>s.toArray()),clearance:clearance.image.data as Float32Array,distance:distances};
    worker.postMessage(init,[buffer]);ready=true;submit();
  }).catch(error=>{if(!disposed)console.error(error);});
- return {mesh,uniforms,stats,setVisible(on:boolean){mesh.visible=on;appearance=0;elapsed=Infinity;shownAt=performance.now();stats.firstFrameMs=-1;},dispose(){disposed=true;worker.terminate();uniforms.clearance.value.dispose();geometry.dispose();material.dispose();},
+ const omega:number[]=[];
+ return {mesh,uniforms,stats,omega,setVisible(on:boolean){mesh.visible=on;appearance=0;elapsed=Infinity;shownAt=performance.now();stats.firstFrameMs=-1;},dispose(){disposed=true;worker.terminate();skin.dispose();uniforms.clearance.value.dispose();geometry.dispose();material.dispose();},
  update(dt:number,speed:number,opening:number,beta:number,frontGap:number,rearGap:number,steer:number,renderDt=dt,yawRate=0){
    if(!mesh.visible&&received)return;
    if(received&&stats.firstFrameMs<0)stats.firstFrameMs=performance.now()-shownAt;
    appearance=Math.min(1,appearance+Math.max(0,renderDt)/.15);
-   const damping=received?1-Math.exp(-Math.max(0,renderDt)/.06):1;
+   const damping=received && elapsed!==Infinity?1-Math.exp(-Math.max(0,renderDt)/.06):1;
    smoothSpeed+=(speed-smoothSpeed)*damping;smoothOpening+=(opening-smoothOpening)*damping;
    smoothYawRate+=(yawRate-smoothYawRate)*damping;flowTime+=Math.max(0,dt);
    smoothBeta+=(beta-smoothBeta)*damping;smoothSteer+=(steer-smoothSteer)*damping;
@@ -204,7 +235,7 @@ export function createAirflow(chassis:T.Group){
    uniforms.blend.value=1-(1-uniforms.blend.value)*Math.exp(-Math.max(0,renderDt)/.085);
    elapsed+=renderDt;if(elapsed<1/8 || pending)return;elapsed=0;
    for(let i=0;i<4;i++){uniforms.wheelPose.value[i].toArray(poses[i]);uniforms.wheelAxis.value[i].toArray(axes[i]);}
-   latest={speed:smoothSpeed,opening:smoothOpening,beta:smoothBeta,frontGap,rearGap,steer:smoothSteer,yawRate:smoothYawRate,time:flowTime,poses,axes,matrices:[],toChassis:uniforms.toChassis.value.toArray()};
+   latest={omega,speed:smoothSpeed,opening:smoothOpening,beta:smoothBeta,frontGap,rearGap,steer:smoothSteer,yawRate:smoothYawRate,time:flowTime,poses,axes,matrices:[],toChassis:uniforms.toChassis.value.toArray()};
    submit();
  }};
 }

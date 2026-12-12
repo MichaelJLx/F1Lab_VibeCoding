@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {SkidSparks} from '../../src/scene/effects/SkidSparks';
+import {Vector3} from 'three';
 import {Cruise} from '../../src/simulation/driving/Cruise';
 import {DriverMemory} from '../../src/simulation/driving/DriverMemory';
 import {CircuitTrack} from '../../src/tracks/CircuitTrack';
@@ -180,4 +182,26 @@ test('a pit-area recovery stays on the main road without snapping back across th
  assert.ok(car.point(end-.01).distanceTo(car.point(end+.01))<.05);
  const expected=car.racePath.getPoint(track.wrap(circuit.grid.s+end)/track.length);
  assert.ok(car.point(end).distanceTo(expected)<1e-6);
+});
+
+test('skid sampling cannot change the driver, four suspension corners, ERS or tyres',()=>{
+ const a=driver(),b=driver(),sparks=new SkidSparks(1.25);
+ for(const car of [a,b]){
+   car.planWorker={postMessage(){}} as unknown as Worker;
+   car.buildSpeedPlan();car.distance=1600-circuit.grid.s;car.speed=70;car.status='running';
+   for(const key of ['FL','FR','RL','RR'] as const){
+     car.contactCenters[key]=new Vector3((key[1]==='L'?1:-1)*(key[0]==='F' ? .771 : .733),0,key[0]==='F'?1.693:-1.693);
+     const tyre=car.dynamics.tyres[key];tyre.omega=70/tyre.radius;
+   }
+ }
+ let observations=0;
+ for(let i=0;i<60;i++){
+   a.tick(1/60,(pose,h)=>{observations++;sparks.sample(a,pose,h);});
+   b.tick(1/60);
+ }
+ assert.equal(observations,240);
+ assert.deepEqual(a.snapshot(),b.snapshot());
+ assert.deepEqual(a.dynamics.suspension,b.dynamics.suspension);
+ assert.deepEqual(a.dynamics.tyres,b.dynamics.tyres);
+ assert.equal(a.distance,b.distance);
 });

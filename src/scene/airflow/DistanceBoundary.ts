@@ -32,7 +32,42 @@ export function distanceBoundary(data:Int16Array){
    }
    return nearest;
  }
+ // Extract lateral sections once. Ignore isolated fins outside the sidepod
+ // by requiring a run of occupied cells or a second skin within 5 cm.
+ const hull=layout.volumes[0], [,ny,nz]=hull.size, step=layout.spacing;
+ const sides=new Float32Array(2*ny*nz);
+ for(let side=0;side<2;side++){
+   const sign=side?1:-1;
+   for(let y=0;y<ny;y++)for(let z=0;z<nz;z++){
+     const row=y*nz+z;
+     for(let x=Math.round((sign*.67-hull.min[0])/step);sign*(hull.min[0]+x*step)>.12;x-=sign){
+       const k=hull.offset+x*ny*nz+row;
+       if(data[k]<0 && (data[k-sign*ny*nz]<0 || data[k-2*sign*ny*nz]<0)){
+         sides[side*ny*nz+row]=sign*(hull.min[0]+x*step)+.5*step;break;
+       }
+     }
+   }
+ }
+ function sideWidth(local:T.Vector3,forward:number){
+   const y=T.MathUtils.clamp((local.y-hull.min[1])/step,0,ny-1.001);
+   const z=T.MathUtils.clamp((local.z-forward-hull.min[2])/step,0,nz-1.001);
+   const iy=Math.floor(y),iz=Math.floor(z),i=(local.x>0?ny*nz:0)+iy*nz+iz;
+   const a=T.MathUtils.lerp(sides[i],sides[i+1],z-iz);
+   const b=T.MathUtils.lerp(sides[i+nz],sides[i+nz+1],z-iz);
+   return T.MathUtils.lerp(a,b,y-iy);
+ }
+ const local=new T.Vector3();
  return {
+  // Look ahead along the surface so the inlet pressure rise turns the
+  // streamline before contact. Average stations to reject small mesh details.
+  shoulder(position:T.Vector3){
+    local.copy(position).applyMatrix4(body);
+    return .25*(sideWidth(local,.06)+2*sideWidth(local,.19)+sideWidth(local,.32));
+  },
+  slope(position:T.Vector3){
+    local.copy(position).applyMatrix4(body);
+    return (sideWidth(local,.19)-sideWidth(local,-.09))/.28;
+  },
   sync(state:FlowState){
    if(state.toChassis){body.fromArray(state.toChassis);body.premultiply(shift.makeTranslation(0,layout.modelOriginY,0));}else body.identity();
    for(const v of volumes){
