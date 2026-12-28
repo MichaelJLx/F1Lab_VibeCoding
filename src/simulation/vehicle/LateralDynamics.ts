@@ -19,7 +19,12 @@ export class LateralDynamics {
  longitudinalStep(h:number,v:number,request:number,slope:number,verticalAcceleration:number,opening:number,coastRegen=0){
  for(const k of corners){this.suspension.runout[k]=this.tyres[k].runout;this.suspension.runoutRate[k]=this.tyres[k].runoutRate;}
  const p=lateralParameters;this.suspension.beta=Math.atan2(this.vy,Math.max(1,v));this.suspension.step(h,v,this.acceleration,this.ay,slope,verticalAcceleration,opening);
- const resistance=this.suspension.drag+p.mass*9.81*Math.sin(slope);
+ // Dissipate the longitudinal share of sliding work only while in contact.
+ let skidDrag=0;
+ for(const patch of this.suspension.plank.patches){
+   if(patch.work>0)skidDrag+=patch.work/(h*patch.slip)*Math.min(1,v/patch.slip);
+ }
+ const resistance=this.suspension.drag+p.mass*9.81*Math.sin(slope)+skidDrag;
 
  for(const k of corners){
    this.tyres[k].wearEnabled=this.wearEnabled;this.tyres[k].lateralG=this.ay/9.81;

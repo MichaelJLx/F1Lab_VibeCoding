@@ -1,5 +1,5 @@
 import * as T from 'three';
-import {platformForces} from '../../simulation/vehicle/AeroPlatform';
+import {platformForces,rootClearance,frontStation,rearStation} from '../../simulation/vehicle/AeroPlatform';
 import {wingCp} from '../pressure/WingPressure';
 import {distanceBoundary} from './DistanceBoundary';
 import {flowBoundary} from './FlowBoundary';
@@ -39,7 +39,13 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
  const velocity=new T.Vector3(),mid=new T.Vector3(),p=new T.Vector3(),edge=new Float32Array(65);
  const spin=new Float32Array(4);
  const previousVelocity=new T.Vector3(),projectionVelocity=new T.Vector3(),boundaryPoint=new T.Vector3(),tangent=new T.Vector3();
- const frame=new RibbonFrame(),incoming=new T.Vector3(),outgoing=new T.Vector3();
+ const frame=new RibbonFrame();
+ const widths=new Float32Array(steps+1),densities=new Float32Array(steps+1),ratios=new Float32Array(steps+1);
+ // Symmetric samples at fixed downstream stations. No temporal lag or Z drift.
+ const radius=10;
+ const kernel=Float64Array.from({length:2*radius+1},(_,i)=>Math.exp(-.5*((i-radius)/3.15)**2));
+ const sum=kernel.reduce((a,b)=>a+b);
+ for(let i=0;i<kernel.length;i++)kernel[i]/=sum;
  const path=Array.from({length:steps+1},()=>new T.Vector3()),smooth=path.map(()=>new T.Vector3());
  const overlap=new Float32Array(seeds.length);
  const diffusion=new Float32Array(steps+1);
@@ -48,6 +54,7 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
    const {speed,opening,beta,frontGap,rearGap,steer}=state;
    if(state.toChassis)toChassis.fromArray(state.toChassis);else toChassis.identity();
    fromChassis.copy(toChassis).invert();
+   const road=state.toChassis ? -rootClearance : 0;
    for(let i=0;i<4;i++){poses[i].fromArray(state.poses[i]);axes[i].fromArray(state.axes[i]);spin[i]=T.MathUtils.clamp((state.omega?.[i]??speed/shapes[i].x)*shapes[i].x/Math.max(speed,1),0,1.8);}
    meshes.forEach((mesh,i)=>mesh.matrix.fromArray(state.matrices[i]));if(grid)grid.sync(state);else (boundary as ReturnType<typeof flowBoundary>).sync(root);
    const aero=platformForces(speed,opening,frontGap,rearGap,beta);
@@ -238,7 +245,6 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
      if(underfloor){
        // A separate channel field: external tyre/body exclusion must never push
        // Venturi flow outside the floor. Sample the actual underside silhouette.
-       let distance=0;
        for(let i=0;i<=steps;i++){
          const z=inlet-i*step;
          const diffuser=T.MathUtils.smoothstep(-z,1.4,2.7);
@@ -259,11 +265,12 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
          channelPoint.x=T.MathUtils.lerp(x,channelX,enter);
          const col=Math.max(0,Math.min(63,Math.floor((channelPoint.x+1.2)/2.4*64)));
          const base=4*(row*64+col),bottom=clearance?.[base],top=clearance?.[base+1];
-         let ceiling=T.MathUtils.lerp(frontGap,rearGap,T.MathUtils.smoothstep(-z,-1.4,1.4))+.12*diffuser;
+         let ceiling=road+T.MathUtils.lerp(frontGap,rearGap,T.MathUtils.smoothstep(-z,-frontStation,-rearStation))+.12*diffuser;
          if(bottom!==undefined && top!==undefined && bottom<=top){channelPoint.y=bottom-.006;ceiling=Math.min(ceiling,channelPoint.applyMatrix4(fromChassis).y);}
          else channelPoint.applyMatrix4(fromChassis);
-         const gap=Math.max(.012,ceiling);
-         p.set(channelPoint.x,.011+(gap-.011)*(.38+.12*Math.sin(seedPhase)+.20*diffuser+.035*turbulence*Math.sin(z*1.3+seedPhase-phase)),z);
+         const gap=Math.max(.002,ceiling-road);
+         const margin=Math.min(.011,gap*.32);
+         p.set(channelPoint.x,road+margin+(gap-margin)*(.38+.12*Math.sin(seedPhase)+.20*diffuser+.035*turbulence*Math.sin(z*1.3+seedPhase-phase)),z);
          // Release the last confined cross-section into the wake. Keep
          // individual exit positions, advect with yaw and entrain upward.
          if(z< -2.7 && i>0){
@@ -280,7 +287,6 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
          const imbalance=T.MathUtils.clamp(1-side*localIncidence*1.8,.65,1.35);
          diffusion[i]=.06+.22*diffuser+1.1*wake;
          path[i].copy(p);speeds[i]=1+.65*load*imbalance*Math.exp(-(((z+.2)/1.3)**2))+.18*diffuser-.35*wake;
-         travel[i]=distance;distance+=step/speeds[i];
        }
      }
 
@@ -289,11 +295,11 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
      const axle=poses[0].z;
      const drift=(inlet-axle)*(incident+.5*rotation*(inlet+axle));
      p.set(x+.85*drift,y,inlet);
-     let upstreamMetres=0;previousVelocity.set(-incident-rotation*inlet,0,-1).normalize();
+     previousVelocity.set(-incident-rotation*inlet,0,-1).normalize();
      if(!underfloor)for(let i=0;i<=steps;i++){
        project(p);path[i].copy(p);field(p);
        diffusion[i]=mixing;
-       speeds[i]=axialRatio*velocity.length();travel[i]=upstreamMetres;
+       speeds[i]=axialRatio*velocity.length();
        mid.copy(p).addScaledVector(velocity,step*.5);field(mid);
        velocity.normalize();
        velocity.lerp(previousVelocity,.42).normalize();
@@ -302,32 +308,36 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
        previousVelocity.copy(velocity);
        const dz=Math.max(.25,-velocity.z);
        p.addScaledVector(velocity,step/dz);p.z=inlet-(i+1)*step;
-       upstreamMetres+=step/axialRatio;
      }
-     // Spread the wheel turning impulse over the approach. A wider stencil
-     // for the detached flow avoids tracing the squared-off tyre shoulders.
+     // Relax around the tyres before the final smooth pass. Re-project in
+     // stages so the crown/side transition does not pin a single vertex.
      const outwash=Math.abs(x)>=.8 && !underfloor;
-     // Project early smoothing passes; finish with unconstrained smoothing to avoid
-     // reintroducing wheel-boundary corners. Shader clearance fades the ribbon skin.
-     // Geometry tangents below are derived from this final path, not the raw field.
-     for(let pass=0;pass<(underfloor?16:28);pass++){
-       smooth[0].copy(path[0]);smooth[steps].copy(path[steps]);
+     if(!underfloor)for(let pass=0;pass<12;pass++){
        for(let i=1;i<steps;i++){
-         const stride=!underfloor && (outwash || pass>=12) && pass<22 && i>1 && i<steps-1 ? 2 : 1;
-         smooth[i].copy(path[i-stride]).addScaledVector(path[i],4).add(path[i+stride]).multiplyScalar(1/6);
-         if(!underfloor&&pass<22)project(smooth[i],pass===11);
+         const stride=i>1 && i<steps-1 && pass%3!==0?2:1;
+         smooth[i].copy(path[i-stride]).addScaledVector(path[i],2).add(path[i+stride]).multiplyScalar(.25);
+         if(pass%4===3)project(smooth[i],pass===7);
        }
-       for(let i=0;i<=steps;i++)path[i].copy(smooth[i]);
+       for(let i=1;i<steps;i++)path[i].copy(smooth[i]);
      }
      for(let i=0;i<=steps;i++){
-       tangent.copy(path[Math.min(steps,i+1)]).sub(path[Math.max(0,i-1)]).normalize();
-       if(i===0)frame.reset(tangent);else frame.advance(tangent);
-       incoming.copy(path[i]).sub(path[Math.max(0,i-1)]);outgoing.copy(path[Math.min(steps,i+1)]).sub(path[i]);
-       const turn=i>0&&i<steps?incoming.angleTo(outgoing):0;
-       // Limit cross-section width to local bend radius: adjacent strips cannot
-       // fold across the inside of a tight turn even near a sharp wing edge.
-       const span=Math.max(.002,Math.min(incoming.length()||.1,outgoing.length()||.1));
-       let width=underfloor?(.078+.028*(.5+.5*Math.sin(seedPhase))+.038*T.MathUtils.smoothstep(i/steps,.2,1))*(1+.10*Math.sin(travel[i]*1.2+seedPhase-phase)):Math.min((outwash ? .131 : .092)+.013*Math.sin(seedPhase)+.086*T.MathUtils.smoothstep(-path[i].z,1.55,4.4),.32*span/Math.max(.008,turn));
+       let x=0,y=0,ratio=0;
+       for(let k=0;k<kernel.length;k++){
+         const station=Math.max(0,Math.min(steps,i+k-radius)),sample=path[station];
+         ratio+=kernel[k]*speeds[station];
+         x+=kernel[k]*sample.x;y+=kernel[k]*sample.y;
+       }
+       smooth[i].set(x,y,path[i].z);
+       // Travel is time of flight expressed in free-stream metres. Use the
+       // actual smoothed arc, including both wheel detours and diffuser lift.
+       ratios[i]=Math.max(.25,ratio);
+       travel[i]=i===0?0:travel[i-1]+smooth[i].distanceTo(smooth[i-1])*.5*(1/ratios[i]+1/ratios[i-1]);
+     }
+     for(let i=0;i<=steps;i++){
+       path[i].copy(smooth[i]);
+       let width=underfloor
+         ? (.078+.028*(.5+.5*Math.sin(seedPhase))+.038*T.MathUtils.smoothstep(i/steps,.2,1))*(1+.10*Math.sin(travel[i]*1.2+seedPhase-phase))
+         : (outwash ? .131 : .092)+.013*Math.sin(seedPhase)+.086*T.MathUtils.smoothstep(-path[i].z,1.55,4.4);
        if(underfloor && path[i].z<2.25 && path[i].z> -2.7){
          channelPoint.copy(path[i]).applyMatrix4(toChassis);
          const row=Math.max(0,Math.min(159,Math.floor((channelPoint.z+3)/6*160)));
@@ -342,11 +352,33 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
        variance+=ds*(.00052+.0055*eddy);
        concentration*=Math.exp(-ds*(.028+.26*eddy));
        if(!underfloor || path[i].z< -2.7)width*=Math.min(1.72,Math.sqrt(variance/.005));
-       const density=concentration*Math.sqrt(.005/variance);
+       densities[i]=concentration*Math.sqrt(.005/variance);
+       widths[i]=width;
+     }
+     // Begin contracting before a restriction, then expand gradually. The
+     // triangular filter rounds the joins within the 12 mm floor margin.
+     const rate=step*.14;
+     for(let i=1;i<=steps;i++)widths[i]=Math.min(widths[i],widths[i-1]+rate);
+     for(let i=steps-1;i>=0;i--)widths[i]=Math.min(widths[i],widths[i+1]+rate);
+     for(let i=0;i<=steps;i++){
+       let width=0;
+       for(let k=-4;k<=4;k++)width+=(5-Math.abs(k))*widths[Math.max(0,Math.min(steps,i+k))]/25;
+       tangent.copy(path[Math.min(steps,i+1)]).sub(path[Math.max(0,i-1)]).normalize();
+       if(i===0)frame.reset(tangent);else frame.advance(tangent);
+       // Rotate the transported basis onto the constant-Z section. Both
+       // edges always advance downstream, even on the inside of a bend.
+       const n=frame.normal,tilt=n.z/(1-tangent.z);
+       const nx=n.x+tilt*tangent.x,ny=n.y+tilt*tangent.y;
+       const height=Math.max(.001,path[i].y-(underfloor?road+.001:.011));
+       const vertical=width*height/Math.sqrt(height*height+width*width);
        for(let j=0;j<ribbonVertices;j++){
-         buffers.density[index]=density;
-         frame.normal.toArray(buffers.frames,index*4);buffers.frames[index*4+3]=width;
-         const k=index*3;buffers.transit[index]=travel[i];buffers.ratios[index]=speeds[i];
+         buffers.density[index]=densities[i];
+         const f=index*4;
+         buffers.frames[f]=(j<2?nx:ny)*width;
+         buffers.frames[f+1]=(j<2?ny:-nx)*vertical;
+         buffers.frames[f+2]=0;
+         buffers.frames[f+3]=width;
+         const k=index*3;buffers.transit[index]=travel[i];buffers.ratios[index]=ratios[i];
          path[i].toArray(buffers.positions,k);tangent.toArray(buffers.directions,k);index++;
        }
      }

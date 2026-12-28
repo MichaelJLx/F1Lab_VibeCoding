@@ -5,9 +5,9 @@ import {ALL_EXTENSIONS} from '@gltf-transform/extensions';
 import * as T from 'three';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const built=await build({stdin:{contents:`export {distanceBoundary} from './src/scene/airflow/DistanceBoundary';export {createFlowSolver} from './src/scene/airflow/FlowSolver';export {bodyClearance} from './src/scene/airflow/FlowClearance';export {steps,seeds,ribbonVertices} from './src/scene/airflow/FlowLayout';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,external:['three']});
+const built=await build({stdin:{contents:`export {fitDiffuserEdges} from './src/scene/vehicle/SuspensionLinks';export {distanceBoundary} from './src/scene/airflow/DistanceBoundary';export {createFlowSolver} from './src/scene/airflow/FlowSolver';export {bodyClearance} from './src/scene/airflow/FlowClearance';export {steps,seeds,ribbonVertices} from './src/scene/airflow/FlowLayout';`,resolveDir:process.cwd(),loader:'ts'},bundle:true,platform:'node',format:'esm',write:false,external:['three']});
 const code=built.outputFiles[0].text.replaceAll('from "three"',`from "${new URL('../../node_modules/three/build/three.module.js',import.meta.url)}"`);
-const {distanceBoundary,createFlowSolver,bodyClearance,steps,seeds,ribbonVertices}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const {fitDiffuserEdges,distanceBoundary,createFlowSolver,bodyClearance,steps,seeds,ribbonVertices}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const doc=await new NodeIO().registerExtensions(ALL_EXTENSIONS).read('public/vehicles/rb22/model.glb');
 const rig=JSON.parse(readFileSync('vehicles/rb22/rig/wheels.json','utf8')).wheels;
 const chassis=new T.Group();chassis.position.y=.30;
@@ -20,6 +20,7 @@ for(const n of doc.getRoot().listNodes()){
   const g=new T.BufferGeometry();g.setAttribute('position',new T.BufferAttribute(new Float32Array(p.getAttribute('POSITION').getArray()),3));g.setIndex(Array.from(p.getIndices().getArray()));group.add(new T.Mesh(g,new T.MeshBasicMaterial()));
  }
 }
+fitDiffuserEdges(chassis);
 for(const name of ['FL','FR','RL','RR']){
  const node=doc.getRoot().listNodes().find(n=>n.getName()===name),wheel=rig[name];
  const centre=new T.Vector3().fromArray(node.getTranslation()).add(new T.Vector3().fromArray(wheel.center));poses.push([...centre.toArray(),0]);axes.push(wheel.axis);
@@ -127,4 +128,45 @@ test('rolling tread changes the wake and tracer dissipates without losing the fr
  }
  solve({...state,omega:[0,0,0,0]},buffers);
  assert.ok(rolling.some((v,k)=>Math.abs(v-buffers.positions[k])>.025));
+});
+
+test('both sides of each RB22 smoke sheet advance smoothly through braking, steering and wing transitions',()=>{
+ const p=new T.Vector3(),last=new T.Vector3(),dir=new T.Vector3(),prev=new T.Vector3();
+ const up=new T.Vector3(0,1,0);
+ let worst=0,where;
+ const lastPoint=new T.Vector3(),before=buffers.positions.slice(),priorOffsets=buffers.frames.slice();
+ let first=true;
+ for(const [speed,opening,steer,frontGap,rearGap,pitch,locked] of [
+   [70,0,0,.03,.04,.004,true], [85,1,0,.012,.02,.003,false],
+   [50,.5,.08,.005,.041,.014,true], [26,0,.18,.019,.035,.009,false],
+   [26,0,-.18,.019,.035,.009,false], [9,0,-.42,.04,.02,-.005,false],
+   [0,0,0,.03,.04,.004,true]
+ ]){
+   const turned=axes.map((a,i)=>new T.Vector3(...a).applyAxisAngle(up,i<2?steer:0).toArray());
+   const pose=new T.Matrix4().makeRotationFromEuler(new T.Euler(pitch,0,.05*steer,'YXZ')).setPosition(0,.257,0);
+   solve({...state,speed,opening,steer,frontGap,rearGap,beta:.29*steer,yawRate:steer*Math.min(6,speed*.2),
+     axes:turned,toChassis:pose.invert().toArray(),omega:shapes.map(([r],i)=>locked&&i<2?0:speed/r)},buffers);
+   for(const blend of first?[1]:[.5,1])for(let j=0;j<seeds.length;j++)for(let edge=0;edge<ribbonVertices;edge++){
+     const sign=edge%2?1:-1;
+     for(let i=0;i<=steps;i++){
+       const k=(j*(steps+1)+i)*ribbonVertices+edge;
+       // Same offsets and snapshot interpolation as the vertex shader.
+       p.fromArray(buffers.positions,k*3).addScaledVector(dir.fromArray(buffers.frames,k*4),sign);
+       if(blend<1)p.lerp(lastPoint.fromArray(before,k*3).addScaledVector(dir.fromArray(priorOffsets,k*4),sign),1-blend);
+       assert.ok(Number.isFinite(p.x+p.y+p.z) && p.y>-.0096);
+       if(i>0){
+         dir.subVectors(p,last);
+         assert.ok(dir.z<0 && buffers.transit[k]>buffers.transit[k-ribbonVertices]);
+         if(i>1){
+           const turn=prev.angleTo(dir);
+           if(turn>worst){worst=turn;where={speed,steer,blend,j,i,edge};}
+         }
+         prev.copy(dir);
+       }
+       last.copy(p);
+     }
+   }
+   before.set(buffers.positions);priorOffsets.set(buffers.frames);first=false;
+ }
+ assert.ok(worst<.15,`ribbon corner ${worst} rad at ${JSON.stringify(where)}`);
 });

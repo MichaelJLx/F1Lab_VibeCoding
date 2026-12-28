@@ -33,19 +33,14 @@ test('independent bump and flat-spot runout move their own hubs; heavy braking l
  assert.ok(s.loads.FL+s.loads.FR>s.loads.RL+s.loads.RR);
  assert.ok([s.heave,s.pitch,...Object.values(s.loads)].every(Number.isFinite));
 });
-test('smoke pool stays bounded and sparks require floor contact, then bounce above asphalt',()=>{
+test('smoke pool stays bounded and clears',()=>{
  const tyres=Object.fromEntries(['FL','FR','RL','RR'].map(k=>[k,new Tyre(.35)]));
  for(const t of Object.values(tyres))t.smokePower=200000;
  const car=new T.Group(),wheels=Object.fromEntries(Object.keys(tyres).map(k=>{const pivot=new T.Group();pivot.position.y=.35;car.add(pivot);return [k,{pivot,radius:.35}];}));
  const cruise={status:'running',recovering:false,dynamics:{tyres},speed:60,track:{getSurfaceHeightAt:()=>0},gearbox:{brake:1}} as any;
  const smoke=new TyreSmoke(1);for(let i=0;i<180;i++)smoke.update(1/60,cruise,wheels,car,1);
  assert.ok((smoke.mesh.geometry as T.InstancedBufferGeometry).instanceCount>0);assert.ok((smoke.mesh.geometry as T.InstancedBufferGeometry).instanceCount<=256);
- const sparks=new SkidSparks(1),chassis=new T.Group();chassis.position.y=.6;
- for(let i=0;i<60;i++)sparks.update(1/60,cruise,chassis,1,false);assert.equal(sparks.trails.visible,false);
- chassis.position.y=.20;for(let i=0;i<12;i++)sparks.update(1/60,cruise,chassis,1,false);
- assert.equal(sparks.trails.visible,true);
- const pos=sparks.trails.geometry.getAttribute('position');for(let i=0;i<sparks.trails.geometry.drawRange.count;i+=2)assert.ok(pos.getY(i)>=.0019);
- smoke.clear();sparks.clear();assert.equal(smoke.mesh.visible,false);assert.equal(sparks.trails.visible,false);
+ smoke.clear();assert.equal(smoke.mesh.visible,false);
 });
 
 test('each suspension responds to its own kerb and rebounds, with shared pitch and roll',()=>{
@@ -71,26 +66,74 @@ test('each suspension responds to its own kerb and rebounds, with shared pitch a
  assert.ok(s.travel.RR>s.travel.RL && s.travel.FR>s.travel.FL);
 });
 
-test('a single shallow skid between frames emits once, leaves dynamics untouched and clears',()=>{
- const sparks=new SkidSparks(1.25),chassis=new T.Group(),s=new Suspension(800,1.75,1.636);
- chassis.position.y=.5;
+function skidFixture(){
+ const sparks=new SkidSparks(1.25),s=new Suspension(800,1.75,1.636);
  const pose={position:new T.Vector3(),quaternion:new T.Quaternion()};
  const cruise={status:'running',recovering:false,speed:85,dynamics:{suspension:s},
-   track:{getSurfaceHeightAt:(p:T.Vector3)=>p.x>0 && p.z>1 ? nominalGap.front-.0005 : 0}} as any;
- sparks.sample(cruise,pose,1/240);
- sparks.update(1/60,cruise,chassis,1.25,false);
+   track:{getSurfaceHeightAt:(_p:T.Vector3)=>0}} as any;
+ const step=(compression=0)=>{
+   s.plank.sample(cruise.track,pose,s.heave,s.pitch,s.roll,cruise.speed,0,0);
+   s.step(1/240,cruise.speed,0,0,0,compression);
+   sparks.sample(cruise,pose,1/240);
+ };
+ return {s,pose,cruise,sparks,step};
+}
+
+test('a single shallow skid between frames emits once, leaves dynamics untouched and clears',()=>{
+ const {s,pose,cruise,sparks,step}=skidFixture();
+ cruise.track.getSurfaceHeightAt=(p:T.Vector3)=>p.x>0 && p.z>1 ? nominalGap.front-.0005 : 0;
+ step();sparks.update(1/60,cruise);
  assert.equal(sparks.trails.visible,false);
  s.heave=-.001;
+ s.plank.sample(cruise.track,pose,s.heave,s.pitch,s.roll,cruise.speed,0,0);
+ s.step(1/240,cruise.speed,0,0,0);
+ assert.ok(s.plank.patches[1].work>0 && s.plank.patches[0].work===0);
+ assert.ok(s.rollRate>0);
  const before=JSON.stringify(s);
  sparks.sample(cruise,pose,1/240);
  assert.equal(JSON.stringify(s),before);
- s.heave=0;
- sparks.sample(cruise,pose,1/240);
- sparks.update(1/60,cruise,chassis,1.25,false);
+ s.reset();step();sparks.update(1/60,cruise);
  assert.ok(sparks.trails.visible);
- for(let i=0;i<35;i++)sparks.update(1/60,cruise,chassis,1.25,false);
+ for(let i=0;i<35;i++)sparks.update(1/60,cruise);
  assert.equal(sparks.trails.visible,false);
- cruise.recovering=true;chassis.position.y=.1;
- sparks.update(1/60,cruise,chassis,1.25,false);
+ cruise.recovering=true;
+ sparks.update(1/60,cruise);
  assert.equal(sparks.trails.geometry.drawRange.count,0);
+});
+
+test('wood supports the chassis but only metal emits, including both middle skids',()=>{
+ const {s,cruise,sparks,step}=skidFixture();
+ cruise.track.getSurfaceHeightAt=(p:T.Vector3)=>Math.abs(p.z-.6)<.01 ? .055 : 0;
+ step();sparks.update(1/60,cruise);
+ assert.ok(s.plank.patches.some(p=>!p.metal && p.force>0));
+ assert.equal(sparks.trails.visible,false);
+ cruise.track.getSurfaceHeightAt=(p:T.Vector3)=>Math.abs(p.z)<.59 ? .055 : 0;
+ step();sparks.update(1/60,cruise);
+ const g=sparks.trails.geometry,pos=g.getAttribute('position');
+ assert.ok(g.drawRange.count>=12 && g.drawRange.count<=320*6);
+ const xs=[];
+ for(let i=0;i<g.drawRange.count/6;i++){
+   xs.push(pos.getX(i*4));assert.ok(pos.getY(i*4)>.056);
+ }
+ assert.ok(Math.min(...xs)<0 && Math.max(...xs)>0);
+ sparks.clear();assert.equal(sparks.trails.visible,false);
+});
+
+test('raked platform clears a smooth straight, sparks under compression and rebounds',()=>{
+ const {s,cruise,sparks,step}=skidFixture();
+ cruise.speed=300/3.6;
+ assert.ok(s.frontGap>.045 && s.frontGap<s.rearGap);
+ for(let i=0;i<=480;i++){cruise.speed=300/3.6*i/480;step();}
+ for(let i=0;i<240;i++)step();
+ sparks.update(1/60,cruise);
+ assert.ok(s.frontGap>.005 && s.frontGap<.015);
+ assert.equal(sparks.trails.visible,false);
+ for(let i=0;i<36;i++)step(15);
+ sparks.update(1/60,cruise);
+ assert.ok(sparks.trails.visible);
+ for(let i=0;i<240;i++){
+   step();if(i%4===3)sparks.update(1/60,cruise);
+ }
+ assert.ok(s.plank.patches.every(p=>p.gap>0 && p.work===0));
+ assert.equal(sparks.trails.visible,false);
 });

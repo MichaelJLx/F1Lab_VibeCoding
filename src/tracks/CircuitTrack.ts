@@ -4,20 +4,19 @@ import * as T from 'three';
 import {addBrakingBoards,cornerPlate} from './BrakingBoards';
 import {TrackSurface} from './TrackSurface';
 import type {CircuitData} from './CircuitData';
-export type RoadStyle='soft'|'clear'|'outline';
 export class CircuitTrack {
  pit:PitLane;
  readonly surface=new TrackSurface();
  get id(){return this.layout.id;}
  getSurfaceHeightAt(point:T.Vector3,includeKerbs=true){return this.surface.heightAt(point,includeKerbs);}
  getTrackElevationAt(s:number,offset=0){const p=this.point(s,offset);return this.surface.heightAt(p)??p.y;}
- group=new T.Group(); road:T.Mesh; curbs:T.Mesh; markings=new T.Group();signs=new T.Group();edges:T.LineSegments;bounds=new T.Box3();
+ group=new T.Group(); road:T.Mesh; curbs:T.Mesh; markings=new T.Group();signs=new T.Group();edges:T.LineSegments;
  length:number;startForward:T.Vector3;startLeft:T.Vector3;spawn:T.Vector3;spawnSlope=0;
  curbFaces:{s:number,heights:number[][],faces:T.Triangle[]}[]=[];
  private sampleScratch={a:new T.Vector3(),b:new T.Vector3(),p:new T.Vector3(),left:new T.Vector3()};
  private curveScratch=[new T.Vector3(),new T.Vector3(),new T.Vector3()];
  private curbPoint=new T.Vector3();private curbBary=new T.Vector3();
- private lastStyle?:RoadStyle;private lastUnder?:boolean;
+ private lastUnder?:boolean;
  private curbBands:{start:number,end:number,side:number}[]=[];
  profile!:ReturnType<typeof drivingProfile>;
  aeroZone(s:number){return this.profile.zones.findIndex(z=>(z.end<z.start?this.wrap(s)>=z.start||this.wrap(s)<z.end:this.wrap(s)>=z.start&&this.wrap(s)<z.end))+1;}
@@ -46,7 +45,6 @@ export class CircuitTrack {
  const rows=ordered.map(s=>{
    const t=s/this.length,left=leftEdge.getPoint(t),right=rightEdge.getPoint(t);
    vertices.push(...left.toArray(),...right.toArray());
-   this.bounds.expandByPoint(left);this.bounds.expandByPoint(right);
    const half=left.distanceTo(right)/2;
    uv.push(half/2,s/2,-half/2,s/2);
    return {s,left,right,across:left.clone().sub(right).normalize()};
@@ -97,7 +95,7 @@ export class CircuitTrack {
  asphalt.wrapS=asphalt.wrapT=T.RepeatWrapping;
  asphalt.generateMipmaps=true;asphalt.minFilter=T.LinearMipmapLinearFilter;
  asphalt.magFilter=T.LinearFilter;asphalt.needsUpdate=true;
- this.road=new T.Mesh(geom,new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.0008,envMapIntensity:.08,color:0x343538,roughness:1,metalness:0,side:T.DoubleSide,transparent:true,opacity:.62}));this.road.name='Circuit road';this.group.add(this.road);
+ this.road=new T.Mesh(geom,new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.0008,envMapIntensity:.08,color:0x666767,roughness:1,metalness:0,side:T.DoubleSide,transparent:true,opacity:.62}));this.road.name='Circuit road';this.group.add(this.road);
  if(this.pit){
    for(let i=1;i<rows.length;i++){const a=rows[i-1],b=rows[i],junction=!(a.s>this.pit.exit+20&&b.s<this.length+this.pit.entry-20);this.surface.addFace(a.left,b.left,a.right,'asphalt',junction);this.surface.addFace(a.right,b.left,b.right,'asphalt',junction);}
    const lane=this.pit.surface(this.road.material as T.Material);
@@ -119,7 +117,7 @@ export class CircuitTrack {
  const white=new T.Color(0xf5f3e9),yellow=new T.Color(0xe9bf43);
  for(let i=0;i<data.grid.rows*2;i++){
    const center=data.grid.s-i*data.grid.stagger;
-   const gridOffset=data.grid.lateral||Math.min(3,this.width(center)-2);
+   const gridOffset=this.gridOffset(center);
    const lateral=i%2===0?gridOffset:-gridOffset;
    const half=data.grid.boxWidth/2,front=center+2.8;
    stripe(front-.12,front,lateral-half,lateral+half,white);
@@ -142,6 +140,9 @@ export class CircuitTrack {
  });
  if(signage)addBrakingBoards(this);
  this.group.name=layout.name;
+ }
+ gridOffset(station=this.layout.grid.s){
+   return this.layout.grid.lateral || Math.min(3,this.width(station)-2);
  }
  wrap(s:number){return ((s%this.length)+this.length)%this.length;}
  rawSample(s:number,target=new T.Vector3()){const w=this.wrap(s),n=this.layout.nodes.length,t=w/this.length*n,i=Math.floor(t),f=t-i,a=this.layout.nodes[i],b=this.layout.nodes[(i+1)%n];return target.set(a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f,a.z+(b.z-a.z)*f);}
@@ -173,8 +174,16 @@ export class CircuitTrack {
  }
  pose(s:number,lateral=0){const position=this.point(s,lateral),forward=this.point(s+2,lateral).sub(this.point(s-2,lateral)).normalize();const left=new T.Vector3(0,1,0).cross(forward).normalize(),up=forward.clone().cross(left).normalize();return {position,forward,quaternion:new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(left,up,forward))};}
  curvature(s:number,span=6){const [a,b,c]=this.curveScratch;this.point(s-span,0,a);this.point(s,0,b);this.point(s+span,0,c);const v=c.sub(b),u=b.sub(a);return Math.atan2(v.x*u.z-v.z*u.x,u.x*v.x+u.z*v.z)/Math.max(.01,(Math.hypot(u.x,u.z)+Math.hypot(v.x,v.z))/2);}
- setStyle(style:RoadStyle,under:boolean){if(style===this.lastStyle && under===this.lastUnder)return;this.lastStyle=style;this.lastUnder=under;const mat=this.road.material as T.MeshStandardMaterial;mat.transparent=under;mat.opacity=under?.08:1;mat.depthWrite=!under&&style!=='outline';this.road.visible=style!=='outline';mat.color.setHex(style==='clear'?0x292a2c:0x38393a);this.curbs.visible=!under;this.markings.visible=!under;(this.edges.material as T.LineBasicMaterial).opacity=under?.08:style==='outline'?.85:.35;}
- overview(){const c=this.bounds.getCenter(new T.Vector3()),size=this.bounds.getSize(new T.Vector3());return {target:c,position:c.clone().add(new T.Vector3(size.x*.25,Math.max(size.x,size.z)*1.3,Math.max(size.x,size.z)*.42))};}
- dispose(){this.surface.clear();const textures=new Set<T.Texture>(),materials=new Set<T.Material>(),geometries=new Set<T.BufferGeometry>();this.group.traverse(o=>{if(o instanceof T.Mesh||o instanceof T.Line){geometries.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])materials.add(m);}});for(const m of materials){for(const value of Object.values(m))if(value instanceof T.Texture)textures.add(value);m.dispose();}for(const t of textures)t.dispose();for(const g of geometries)g.dispose();}
+ setUnderbodyView(under:boolean){
+   if(under===this.lastUnder)return;
+   this.lastUnder=under;
+   const mat=this.road.material as T.MeshStandardMaterial;
+   mat.transparent=under;
+   mat.opacity=under?.08:1;
+   mat.depthWrite=!under;
+   this.curbs.visible=this.markings.visible=!under;
+   (this.edges.material as T.LineBasicMaterial).opacity=under?.08:.35;
+ }
+ dispose(){this.surface.clear();const textures=new Set<T.Texture>(),materials=new Set<T.Material>(),geometries=new Set<T.BufferGeometry>();this.group.traverse(o=>{if(o instanceof T.InstancedMesh)o.dispose();if(o instanceof T.Mesh||o instanceof T.Line){geometries.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])materials.add(m);}});for(const m of materials){for(const value of Object.values(m))if(value instanceof T.Texture)textures.add(value);m.dispose();}for(const t of textures)t.dispose();for(const g of geometries)g.dispose();}
 
 }

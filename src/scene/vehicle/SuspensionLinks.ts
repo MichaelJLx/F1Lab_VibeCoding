@@ -1,5 +1,30 @@
 import * as T from 'three';
 import rig from '../../../vehicles/rb22/rig/suspension.json';
+// The source diffuser strakes are split across two assemblies and extend
+// 24 mm below the plank. Fit both halves together before capturing link rest poses.
+export function fitDiffuserEdges(car:T.Object3D){
+ const {top,scale,minX,maxZ}=rig.diffuser;
+ const fitted=new Set<T.BufferGeometry>();
+ for(const name of ['floor','rear-wing']){
+   car.getObjectByName(name)?.traverse(mesh=>{
+     if(!(mesh instanceof T.Mesh) || fitted.has(mesh.geometry))return;
+     const geometry=mesh.geometry,pos=geometry.getAttribute('position');
+     let touched=false;
+     for(let i=0;i<pos.count;i++){
+       const y=pos.getY(i);
+       if(y>=top || pos.getZ(i)>maxZ || Math.abs(pos.getX(i))<minX)continue;
+       pos.setY(i,top-(top-y)*scale);
+       touched=true;
+     }
+     fitted.add(geometry);
+     if(touched){
+       pos.needsUpdate=true;
+       geometry.computeBoundingBox();geometry.computeBoundingSphere();
+     }
+   });
+ }
+}
+
 type Hub={pivot:T.Group,base:T.Vector3};
 
 // Each branch pivots at its inboard mount. The upright end follows the same

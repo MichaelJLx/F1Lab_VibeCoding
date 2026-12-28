@@ -1,151 +1,168 @@
 import * as T from 'three';
-import {floorSamples,rootClearance,staticDrop} from '../../simulation/vehicle/AeroPlatform';
+import {floorSamples} from '../../simulation/vehicle/AeroPlatform';
 import type {Cruise} from '../../simulation/driving/Cruise';
 
-const slots=160;
+const slots=320;
+const additive={transparent:true,depthWrite:false,blending:T.AdditiveBlending};
+const up=new T.Vector3(0,1,0);
+const dynamic=(length:number,size:number)=>new T.BufferAttribute(new Float32Array(length*size),size).setUsage(T.DynamicDrawUsage);
+
 export class SkidSparks {
- private positions=new Float32Array(slots*6);
- private geometry=new T.BufferGeometry();
- readonly trails=new T.LineSegments(this.geometry,new T.LineBasicMaterial({vertexColors:true,depthWrite:false,transparent:true,blending:T.AdditiveBlending}));
- private particles=Array.from({length:slots},()=>({p:new T.Vector3(),v:new T.Vector3(),life:0,bounces:0}));
- private heads=new Float32Array(slots*3);
- private intensity=new Float32Array(slots);
- private glowGeometry=new T.BufferGeometry();
- private colors=new Float32Array(slots*6);
+ private particles=Array.from({length:slots},()=>({
+   p:new T.Vector3(),v:new T.Vector3(),life:0,heat:0,bounces:0,age:0
+ }));
+ private sources=floorSamples.map(()=>({budget:0,active:false}));
  private cursor=0;
- private remainder=0;
- private contact=new T.Vector3();private hit=new T.Vector3();
+ private live=0;
+ private forward=new T.Vector3();
+ private across=new T.Vector3();
+ private positions=dynamic(slots*4,3);
+ private ends=dynamic(slots*4,3);
+ private power=dynamic(slots*4,1);
+ private heads=dynamic(slots,3);
+ private intensity=dynamic(slots,1);
+ private geometry=new T.BufferGeometry();
+ private glowGeometry=new T.BufferGeometry();
+ readonly trails=new T.Mesh(this.geometry,new T.ShaderMaterial({
+   ...additive,side:T.DoubleSide,
+   vertexShader:`
+     attribute vec3 tail;
+     attribute float heat;
+     varying float energy;
+     varying vec2 coord;
+     void main(){
+       vec3 a=(modelViewMatrix*vec4(position,1.)).xyz;
+       vec3 b=(modelViewMatrix*vec4(tail,1.)).xyz;
+       vec2 d=a.xy*max(.01,-b.z)-b.xy*max(.01,-a.z);
+       vec2 side=vec2(-d.y,d.x)/max(.00001,length(d));
+       vec3 p=mix(a,b,uv.x);
+       p.xy+=side*uv.y*(1.-.75*uv.x)*clamp(-p.z*.0024,.008,.055);
+       gl_Position=projectionMatrix*vec4(p,1.);
+       coord=uv;energy=heat;
+     }`,
+   fragmentShader:`
+     varying float energy;
+     varying vec2 coord;
+     void main(){
+       float r=abs(coord.y);
+       float core=1.-smoothstep(.06,.36,r);
+       float glow=1.-smoothstep(.0,1.,r);
+       float t=1.-coord.x;
+       vec3 color=mix(vec3(1.,.15,.008),vec3(1.,.69,.12),t);
+       color=mix(color,vec3(1.,.98,.83),core*t*energy);
+       gl_FragColor=vec4(color,(core+.32*glow)*t*energy);
+     }`
+ }));
  constructor(scale:number){
-   const colors=this.colors;
-   for(let i=0;i<slots;i++)colors.set([1,.83,.40,1,.25,.025],i*6);
-   this.geometry.setAttribute('position',new T.BufferAttribute(this.positions,3).setUsage(T.DynamicDrawUsage));
-   this.geometry.setAttribute('color',new T.BufferAttribute(colors,3).setUsage(T.DynamicDrawUsage));
-   this.glowGeometry.setAttribute('position',new T.BufferAttribute(this.heads,3).setUsage(T.DynamicDrawUsage));
-   this.glowGeometry.setAttribute('intensity',new T.BufferAttribute(this.intensity,1).setUsage(T.DynamicDrawUsage));
+   const uv=[],index=[];
+   for(let i=0;i<slots;i++){
+     const j=4*i;
+     uv.push(0,-1,0,1,1,-1,1,1);
+     index.push(j,j+1,j+2,j+2,j+1,j+3);
+   }
+   this.geometry.setIndex(index);
+   this.geometry.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+   this.geometry.setAttribute('position',this.positions);
+   this.geometry.setAttribute('tail',this.ends);
+   this.geometry.setAttribute('heat',this.power);
+   this.glowGeometry.setAttribute('position',this.heads);
+   this.glowGeometry.setAttribute('intensity',this.intensity);
    const glow=new T.Points(this.glowGeometry,new T.ShaderMaterial({
-     transparent:true,depthWrite:false,blending:T.AdditiveBlending,
-     vertexShader:`attribute float intensity;varying float brightness;void main(){brightness=intensity;
+     ...additive,
+     vertexShader:`attribute float intensity;varying float brightness;void main(){
+       brightness=intensity;
        vec4 eye=modelViewMatrix*vec4(position,1.);
        gl_Position=projectionMatrix*eye;
-       gl_PointSize=clamp(90./max(1.,-eye.z),1.,7.);
+       gl_PointSize=clamp(180./max(1.,-eye.z),2.,18.);
      }`,
      fragmentShader:`varying float brightness;void main(){
        float radius=length(gl_PointCoord-.5)*2.;
-       float light=1.-smoothstep(.05,1.,radius);
-       gl_FragColor=vec4(mix(vec3(1.,.32,.035),vec3(1.,.96,.76),light*light),light*brightness);
+       float light=1.-smoothstep(.02,1.,radius);
+       gl_FragColor=vec4(mix(vec3(1.,.31,.025),vec3(1.,.98,.83),light*light),light*light*brightness);
      }`
    }));
    glow.frustumCulled=false;this.trails.add(glow);
-   this.trails.scale.setScalar(scale);this.trails.frustumCulled=false;this.trails.visible=false;
+   this.trails.material.forceSinglePass=true;
+   this.trails.scale.setScalar(scale);this.trails.frustumCulled=false;this.clear();
  }
- private forward=new T.Vector3();
- private blocks=floorSamples.map(([x,y,z])=>new T.Vector3(x,y-.30,z));
- private frame=new T.Matrix4();
- private rotation=new T.Quaternion();
- private tilt=new T.Euler();
- private origin=new T.Vector3();
- private unit=new T.Vector3(1,1,1);
- private peak=0;
- private budget=0;
- private scraping=false;
- private sampled=false;
-
  clear(){
    for(const p of this.particles)p.life=0;
-   this.remainder=this.peak=this.budget=0;
-   this.sampled=this.scraping=this.trails.visible=false;
+   for(const s of this.sources){s.budget=0;s.active=false;}
+   this.live=this.cursor=0;
+   this.trails.visible=false;
    this.geometry.setDrawRange(0,0);this.glowGeometry.setDrawRange(0,0);
  }
 
- // Same sprung transform as Inspector.placeCar, in metres. Record a brief
- // contact even when the chassis rebounds before the next rendered frame.
+ // Consume joules once per physics step. No second collision test at render time.
  sample(cruise:Cruise,pose:ReturnType<Cruise['pose']>,step:number){
-   this.sampled=true;
-   if(cruise.speed<=5 || cruise.recovering)return;
-   const s=cruise.dynamics.suspension;
-   this.origin.set(0,.30-staticDrop+s.heave,0).applyQuaternion(pose.quaternion).add(pose.position);
-   this.origin.y+=rootClearance;
-   this.rotation.setFromEuler(this.tilt.set(s.pitch,0,s.roll,'YXZ')).premultiply(pose.quaternion);
-   this.frame.compose(this.origin,this.rotation,this.unit);
-   this.measure(cruise,this.frame,1,step);
- }
-
- private measure(cruise:Cruise,frame:T.Matrix4,scale:number,step:number){
-   let depth=0;
-   for(const block of this.blocks){
-     const p=this.contact.copy(block).applyMatrix4(frame).divideScalar(scale);
-     const height=cruise.track.getSurfaceHeightAt(p);
-     if(height===undefined || height<=p.y)continue;
-     depth=Math.max(depth,height-p.y);
-     if(depth>this.peak){
-       this.peak=depth;
-       this.hit.copy(p);this.hit.y=height+.003;
-       this.forward.set(0,0,1).transformDirection(frame);
+   const patches=cruise.dynamics.suspension.plank.patches;
+   for(let i=0;i<patches.length;i++){
+     const p=patches[i],source=this.sources[i];
+     if(!p.metal || p.work<=0 || p.slip<=5 || cruise.recovering){
+       source.active=false;source.budget=0;continue;
+     }
+     const heat=Math.min(1,Math.sqrt(p.work/(step*100000)));
+     source.budget+=p.work/42;
+     if(!source.active)source.budget+=1+heat*3;
+     source.active=true;
+     this.forward.set(0,0,1).applyQuaternion(pose.quaternion).projectOnPlane(p.normal).normalize();
+     this.across.crossVectors(p.normal,this.forward);
+     const count=Math.min(12,Math.floor(source.budget));
+     source.budget%=1;
+     for(let j=0;j<count;j++){
+       const spark=this.particles[this.cursor++%slots];
+       if(spark.life<=0)this.live++;
+       spark.p.copy(p.point).addScaledVector(p.normal,.004);
+       spark.heat=.55+.45*heat;spark.life=.18+(.10+.21*Math.random())*heat;
+       spark.age=spark.bounces=0;
+       spark.v.copy(this.forward).multiplyScalar(p.slip*(.16+.26*Math.random()))
+         .addScaledVector(this.across,(Math.random()-.5)*(3+5*heat))
+         .addScaledVector(p.normal,-(.7+Math.random()*(1.6+heat*3)));
      }
    }
-   if(depth>0){
-     const severity=Math.min(1,Math.sqrt(depth/.009));
-     this.budget+=step*cruise.speed*severity*(1+3*severity);
-   }
  }
 
- update(dt:number,cruise:Cruise,chassis:T.Group,scale:number,preview:boolean){
-   if(preview || cruise.recovering || cruise.status==='idle' || cruise.status==='complete'){
-     if(this.trails.visible || this.sampled || this.scraping)this.clear();
+ update(dt:number,cruise:Cruise){
+   if(cruise.recovering || cruise.status==='idle' || cruise.status==='complete'){
+     if(this.live || this.trails.visible)this.clear();
      return;
    }
-   if(cruise.status!=='running')return;
-   const {track,speed}=cruise;
-   // Include the last pose after integration, without counting its time twice.
-   if(speed>5){
-     chassis.updateWorldMatrix(true,false);
-     this.measure(cruise,chassis.matrixWorld,scale,this.sampled?0:Math.min(dt,.05));
-   }
-   if(this.peak>0){
-     const severity=Math.min(1,Math.sqrt(this.peak/.009));
-     if(!this.scraping)this.remainder=1+Math.floor(5*severity);
-     this.remainder+=this.budget;
-     while(this.remainder>=1){
-       this.remainder--;
-       const spark=this.particles[this.cursor++%slots];
-       spark.p.copy(this.hit);spark.life=.12+severity*(.16+Math.random()*.16);spark.bounces=0;
-       spark.v.copy(this.forward).multiplyScalar(speed*(.18+.25*Math.random()));
-       spark.v.x+=Math.random()*3.2-1.6;spark.v.z+=Math.random()*3.2-1.6;
-       spark.v.y-=.4+Math.random()*1.4;
-     }
-   }else this.remainder=0;
-   this.scraping=this.peak>0;
-   this.peak=this.budget=0;this.sampled=false;
+   if(cruise.status!=='running' || !this.live)return;
+   const {track}=cruise;
    let count=0;
    for(const spark of this.particles){
      if(spark.life<=0)continue;
-     spark.life-=dt;if(spark.life<=0)continue;
-     spark.v.y-=9.81*dt;spark.p.addScaledVector(spark.v,dt);
-     const road=track.getSurfaceHeightAt(spark.p);
-     if(road!==undefined && spark.p.y<road+.002){
-       spark.p.y=road+.002;
-       // Reflect relative to the local road, including uphill or downhill motion.
-       const normal=track.surface?.query(spark.p)?.normal;
-       const incoming=normal?spark.v.dot(normal):spark.v.y;
+     spark.life-=dt;spark.age+=dt;
+     if(spark.life<=0)continue;
+     const {v,p}=spark;
+     v.y-=9.81*dt;p.addScaledVector(v,dt);
+     const hit=track.surface?.query(p);
+     const road=track.surface?hit?.height:track.getSurfaceHeightAt(p);
+     if(road!==undefined && p.y<road+.002){
+       p.y=road+.002;
+       const normal=hit?.normal??up,incoming=v.dot(normal);
        if(incoming<0){
-         if(normal)spark.v.addScaledVector(normal,-1.52*incoming);
-         else spark.v.y=-spark.v.y*.52;spark.v.x*=.77;spark.v.z*=.77;spark.bounces++;}
-       if(spark.bounces>3){spark.life=0;continue;}
+         v.addScaledVector(normal,-1.62*incoming).multiplyScalar(.84);
+         spark.heat*=.92;
+         if(++spark.bounces>4){spark.life=0;continue;}
+       }
      }
-     const fade=Math.min(1,spark.life/.07);
-     this.intensity[count]=fade;
-     const c=count*6;
-     this.colors[c]=fade;this.colors[c+1]=.9*fade;this.colors[c+2]=.59*fade;
-     this.colors[c+3]=fade*.64;this.colors[c+4]=.18*fade;this.colors[c+5]=.015*fade;
-     spark.p.toArray(this.heads,count*3);
-     const i=count++*6;spark.p.toArray(this.positions,i);
-     this.positions[i+3]=spark.p.x-spark.v.x*.018;
-     this.positions[i+4]=spark.p.y-spark.v.y*.018;
-     this.positions[i+5]=spark.p.z-spark.v.z*.018;
+     const fade=spark.heat*Math.min(1,spark.life/.09);
+     this.intensity.setX(count,fade);this.heads.setXYZ(count,p.x,p.y,p.z);
+     const length=Math.min(spark.age,.014+.012*fade);
+     for(let k=4*count;k<4*count+4;k++){
+       this.positions.setXYZ(k,p.x,p.y,p.z);
+       this.ends.setXYZ(k,p.x-v.x*length,p.y-v.y*length,p.z-v.z*length);
+       this.power.setX(k,fade);
+     }
+     count++;
    }
-   this.trails.visible=count>0;this.geometry.setDrawRange(0,count*2);
-   this.glowGeometry.setDrawRange(0,count);
-   if(count){this.glowGeometry.attributes.position.needsUpdate=true;this.glowGeometry.attributes.intensity.needsUpdate=true;}
-   if(count){this.geometry.attributes.position.needsUpdate=true;this.geometry.attributes.color.needsUpdate=true;}
+   this.live=count;
+   this.trails.visible=count>0;
+   this.geometry.setDrawRange(0,count*6);this.glowGeometry.setDrawRange(0,count);
+   if(count){
+     this.positions.needsUpdate=this.ends.needsUpdate=this.power.needsUpdate=true;
+     this.heads.needsUpdate=this.intensity.needsUpdate=true;
+   }
  }
 }

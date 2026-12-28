@@ -1,12 +1,15 @@
+import {CameraOptics} from './camera/CameraOptics';
+import {HelmetMount} from './camera/HelmetMount';
+import {StartGantry} from './environment/StartGantry';
 import type {TyreCompound} from '../simulation/vehicle/TyreCompound';
 import {bindCameraHousing} from './vehicle/CameraHousing';
 import {styleSteeringControls} from './vehicle/SteeringControls';
 import cameraRig from '../../vehicles/rb22/rig/cameras.json';
 import {RearLight,type RearLightState} from './vehicle/RearLight';
 import {pressureMap} from './pressure/PressureMap';
-import {createAirflow} from './airflow/Airflow';
-import {bindSuspensionLinks} from './vehicle/SuspensionLinks';
-import {staticDrop,rootClearance} from '../simulation/vehicle/AeroPlatform';
+import {createAirflow,previewWind} from './airflow/Airflow';
+import {bindSuspensionLinks,fitDiffuserEdges} from './vehicle/SuspensionLinks';
+import {staticDrop,rootClearance,staticRake,pivotHeight} from '../simulation/vehicle/AeroPlatform';
 import {TyreSmoke} from './effects/TyreSmoke';
 import {SkidSparks} from './effects/SkidSparks';
 import {shiftRpm} from '../simulation/vehicle/Gearbox';
@@ -18,20 +21,26 @@ import {setFlap,splitFlap,contactShadow} from './vehicle/ActiveWings';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
-import {type RoadStyle} from '../tracks/CircuitTrack';
+import {Daylight} from './environment/Daylight';
 import {CircuitSession} from '../app/CircuitSession';
 import type {CircuitData} from '../tracks/CircuitData';
-import {FreeCamera} from './camera/FreeCamera';
 import {HelmetLook} from './camera/HelmetLook';
 import wheelRig from '../../vehicles/rb22/rig/wheels.json';
 import {type Cruise,type CruiseSnapshot,type ReviewFrame} from '../simulation/driving/Cruise';
-export type View='helmet'|'trackside'|'onboard'|'hero'|'bottom'|'top'|'side'|'front'|'rear'|'track'|'free';
+export type View='helmet'|'trackside'|'onboard'|'hero'|'bottom'|'top'|'side'|'front'|'rear';
 export const defaultView:View='hero';
 export const names:Record<string,string>={body:'车身 / 侧箱',floor:'底板 / 扩散器',cockpit:'座舱 / Halo','front-wing':'前翼','rear-wing':'后翼',FL:'左前轮',FR:'右前轮',RL:'左后轮',RR:'右后轮'};
 // Local broadcast positions, in track metres. Choose the next shot at its coverage boundary.
 
 export class Inspector {
+ gantry:StartGantry;
+ onStartFrame?: (now:number)=>void;
+ launch(reactionMs:number){
+   if(!this.cruise.awaitingStart)return;
+   this.cruise.launchFromGrid(reactionMs);
+   this.last=performance.now();
+   this.onCruise(this.cruise.snapshot());
+ }
  setTrackSigns(on:boolean){this.track.signs.visible=on;}
  private viewportWidth=1;private viewportHeight=1;private projectionMode='';
  private cockpitProjection(){
@@ -43,15 +52,15 @@ export class Inspector {
    else this.camera.clearViewOffset();
  }
 
- private scratch={oldPos:new T.Vector3(),oldQ:new T.Quaternion(),rotation:new T.Quaternion(),inverse:new T.Quaternion(),radial:new T.Vector3(),head:new T.Vector3(),eye:new T.Vector3(),patch:new T.Vector3(),roadUp:new T.Vector3(),headRotation:new T.Quaternion(),euler:new T.Euler()};
+ private scratch={oldPos:new T.Vector3(),oldQ:new T.Quaternion(),rotation:new T.Quaternion(),inverse:new T.Quaternion(),radial:new T.Vector3(),head:new T.Vector3(),eye:new T.Vector3(),patch:new T.Vector3(),roadUp:new T.Vector3()};
  private lcdTime=0;
  private metrics={frames:0,elapsed:0,cpu:0,last:0};
  tyreViews:Partial<Record<Corner,ReturnType<typeof tyreView>>>={};
  private session:CircuitSession;
  get track(){return this.session.track;}get line(){return this.session.line;}get cruise(){return this.session.cruise;}
- scene=new T.Scene();roadStyle:RoadStyle='soft';camera=new T.PerspectiveCamera(40,1,.02,15000);
- renderer:T.WebGLRenderer;controls:OrbitControls;free:FreeCamera;env:T.WebGLRenderTarget;resize:ResizeObserver;
- mode:'helmet'|'trackside'|'onboard'|'follow'|'overview'|'free'='follow';readonly displayScale=1.25;
+ scene=new T.Scene();camera=new T.PerspectiveCamera(40,1,.02,15000);
+ renderer:T.WebGLRenderer;controls:OrbitControls;private daylight:Daylight;resize:ResizeObserver;
+ mode:'helmet'|'trackside'|'onboard'|'follow'='follow';readonly displayScale=1.25;
  private updateLinks?:()=>void;
  private pressure?:ReturnType<typeof pressureMap>;
  private pressureEnabled=false;
@@ -142,7 +151,9 @@ export class Inspector {
  private rearLightState:RearLightState={time:0,running:false,consumption:false,pitLimited:false,speed:0,electricKw:0,energyRatio:1,deploymentAllowed:false,flying:false,brake:0,throttle:0};
  private roofDrag?:{id:number,x:number,y:number};
  private head=new T.Vector3();
- private headTime=0;
+ private helmetMount=new HelmetMount();
+ private gridGaze=0;
+ private optics=new CameraOptics();
  private helmetLook=new HelmetLook();
  private cameraHousing?:ReturnType<typeof bindCameraHousing>;
  onboardMount=new T.Object3D();
@@ -153,11 +164,11 @@ export class Inspector {
  constructor(data:CircuitData,public host:HTMLDivElement,public onReady:()=>void,public onSelect:(key:string|null)=>void,public onError:(s:string)=>void,public onCruise:(s:CruiseSnapshot)=>void){
  this.session=new CircuitSession(data);
  this.cruise.planWorker=new Worker(new URL('../simulation/driving/lap.worker.ts',import.meta.url),{type:'module'});
- this.renderer=new T.WebGLRenderer({antialias:true,alpha:true});this.renderer.setPixelRatio(devicePixelRatio);this.renderer.setClearColor('#FFFDF7',1);this.renderer.toneMapping=T.ACESFilmicToneMapping;this.renderer.toneMappingExposure=1.05;host.appendChild(this.renderer.domElement);
- const pmrem=new T.PMREMGenerator(this.renderer),room=new RoomEnvironment();this.env=pmrem.fromScene(room,.04);this.scene.environment=this.env.texture;room.dispose();pmrem.dispose();
- this.scene.add(new T.HemisphereLight(0xffffff,0x8d8172,1.1));const sun=new T.DirectionalLight(0xfff5e0,2);sun.position.set(3,6,5);this.scene.add(sun);const fill=new T.DirectionalLight(0xdce8ff,1);fill.position.set(-4,2,-3);this.scene.add(fill);
+ this.renderer=new T.WebGLRenderer({antialias:true,alpha:true});this.renderer.setClearColor('#FFFDF7',1);host.appendChild(this.renderer.domElement);
+ this.daylight=new Daylight(this.renderer,this.scene);
+ this.daylight.attach(this.track);this.gantry=new StartGantry(this.track,this.daylight.direction);
  this.camera.position.set(7,4,9);this.controls=new OrbitControls(this.camera,this.renderer.domElement);this.controls.target.set(0,.5,0);this.controls.enableDamping=true;this.controls.minDistance=.5;this.controls.maxDistance=7000;this.controls.maxPolarAngle=Math.PI;this.controls.enablePan=true;this.controls.screenSpacePanning=true;
- this.controls.addEventListener('start',()=>{this.targetPos=undefined;this.targetLook=undefined;});this.free=new FreeCamera(this.camera,this.renderer.domElement);
+ this.controls.addEventListener('start',()=>{this.targetPos=undefined;this.targetLook=undefined;});
  this.resize=new ResizeObserver(()=>this.fit());this.resize.observe(host);this.fit();
  this.renderer.domElement.addEventListener('dblclick',this.helmetRecenter);window.addEventListener('blur',this.cockpitBlur);
  this.renderer.domElement.addEventListener('pointerdown',this.pointerDown);this.renderer.domElement.addEventListener('pointerup',this.pointerUp);this.renderer.domElement.addEventListener('lostpointercapture',this.roofCancel);this.renderer.domElement.addEventListener('pointercancel',this.roofCancel);this.renderer.domElement.addEventListener('pointermove',this.roofMove);
@@ -174,11 +185,12 @@ export class Inspector {
    }
  });
  for(const child of [...this.car.children])if(/^(FL|FR|RL|RR)$/.test(child.name)){const rig=wheelRig.wheels[child.name as keyof typeof wheelRig.wheels],center=new T.Vector3().fromArray(rig.center),pivot=new T.Group(),spin=new T.Group();pivot.name=child.name;pivot.position.copy(child.position).add(center);child.position.copy(center).negate();this.car.remove(child);spin.add(child);pivot.add(spin);this.car.add(pivot);this.wheels[child.name]={pivot,spin,base:pivot.position.clone(),axis:new T.Vector3().fromArray(rig.axis).normalize(),radius:rig.radius,angle:0,steer:0};}
- this.chassis.name='sprung-chassis';this.chassis.position.y=.30;
+ fitDiffuserEdges(this.car);
+ this.chassis.name='sprung-chassis';this.chassis.position.y=pivotHeight;
  for(const child of [...this.car.children]){
    // Wheel hubs follow the road frame; only sprung components inherit body motion.
    if(this.wheels[child.name])continue;
-   child.position.y-=.30;
+   child.position.y-=pivotHeight;
    this.chassis.add(child);
  }this.car.add(this.chassis);
  this.updateLinks=bindSuspensionLinks(this.chassis,this.wheels);
@@ -186,7 +198,7 @@ export class Inspector {
  this.cameraHousing=bindCameraHousing(this.chassis);
  this.onboardMount.position.copy(this.cameraHousing.lens);
  this.onboardMount.rotation.set(-8*T.MathUtils.DEG2RAD,Math.PI,0,'YXZ');
- this.chassis.add(this.onboardMount);
+ this.chassis.add(this.onboardMount,this.helmetMount);
  for(const [key,w] of Object.entries(this.wheels)){
    this.tyreViews[key as Corner]=tyreView(w.spin,w.radius,w.axis);
    this.tireEffects[key]=wheelEffects(w.pivot,w.spin,Math.sign(w.base.x),w.radius);
@@ -317,6 +329,7 @@ export class Inspector {
  const front=this.chassis.getObjectByName('front-wing'),rear=this.chassis.getObjectByName('rear-wing');
  if(front)this.frontFlap=splitFlap(front,true);
  if(rear)this.rearFlap=splitFlap(rear,false);
+ this.placeCar();
  // Capture final split meshes so airflow boundaries follow the moving flaps and links.
  this.setAirflow(this.flowRequested);
  if(this.flow){
@@ -325,12 +338,14 @@ export class Inspector {
      const p=this.wheels[key].pivot.position;
      this.flow!.uniforms.wheelPose.value[i].set(p.x,p.y,p.z,0);
    });
-   this.flow.update(1,70,0,0,.03,.04,0);
+   const platform=this.cruise.dynamics.suspension;
+   this.flow.update(0,previewWind,0,0,platform.frontGap,platform.rearGap,0);
  }
 
+ this.daylight.bind(this.car);
  this.car.add(this.shadow);
  this.car.traverse(o=>{if(o instanceof T.Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])if(m instanceof T.MeshStandardMaterial)m.envMapIntensity=.8;});
- this.placeCar();this.resetCamera();this.onReady();},undefined,()=>this.onError('赛车暂时无法载入，请刷新页面重试。'));
+ this.resetCamera();this.onReady();},undefined,()=>this.onError('赛车暂时无法载入，请刷新页面重试。'));
  this.tick();
  }
  setTyreCompound(compound:TyreCompound){this.cruise.tyreCompound=compound;this.onCruise(this.cruise.snapshot());}
@@ -339,15 +354,16 @@ export class Inspector {
  this.setAirflow(false);
  this.sparks.clear();this.tyreSmoke.clear();
    const next=new CircuitSession(data,this.session);
+   this.daylight.attach(next.track);this.gantry=new StartGantry(next.track,this.daylight.direction);
    this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.session=next;
    this.cruise.planWorker=new Worker(new URL('../simulation/driving/lap.worker.ts',import.meta.url),{type:'module'});
    this.track.group.scale.setScalar(this.displayScale);this.line.group.scale.setScalar(this.displayScale);
    this.scene.add(this.track.group,this.line.group);
-   this.followHeading=undefined;this.free.keys.clear();this.select(null);
+   this.followHeading=undefined;this.select(null);
    this.gridWingPreview=false;this.rearLight.reset();this.lightTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());
  }
- fit(){const {width,height}=this.host.getBoundingClientRect();if(!width||!height)return;this.viewportWidth=width;this.viewportHeight=height;this.camera.aspect=width/height;this.cockpitProjection();this.camera.updateProjectionMatrix();if(this.renderer.getPixelRatio()!==devicePixelRatio)this.renderer.setPixelRatio(devicePixelRatio);this.renderer.setSize(width,height);}
- placeCar(dt=0){if(!this.car)return;const p=this.cruise.pose();this.car.position.copy(p.position).multiplyScalar(this.displayScale);this.car.position.y+=rootClearance*this.displayScale;this.car.quaternion.copy(p.quaternion);this.car.scale.setScalar(this.displayScale);const suspension=this.cruise.dynamics.suspension;this.chassis.position.y=.30-staticDrop+suspension.heave;this.chassis.rotation.set(suspension.pitch,0,suspension.roll,'YXZ');}
+ fit(){const {width,height}=this.host.getBoundingClientRect();if(!width||!height)return;this.viewportWidth=width;this.viewportHeight=height;this.camera.aspect=width/height;this.cockpitProjection();this.camera.updateProjectionMatrix();this.daylight.resize(width,height);this.renderer.setSize(width,height);}
+ placeCar(dt=0){if(!this.car)return;const p=this.cruise.pose();this.car.position.copy(p.position).multiplyScalar(this.displayScale);this.car.position.y+=rootClearance*this.displayScale;this.car.quaternion.copy(p.quaternion);this.car.scale.setScalar(this.displayScale);const suspension=this.cruise.dynamics.suspension;this.chassis.position.y=suspension.bodyHeight;this.chassis.rotation.set(suspension.bodyPitch,0,suspension.roll,'YXZ');}
  resetCamera(){
  // Discard the previous camera's orbit inertia before applying the shared entry pose.
  this.rotate=false;this.controls.autoRotate=false;
@@ -363,31 +379,28 @@ export class Inspector {
  this.followDistance=0;this.heroFollow=v==='hero';this.followHeading=undefined;
  this.targetPos=undefined;this.targetLook=undefined;
  if(v==='trackside'){
-   this.mode='trackside';this.controls.enabled=false;this.free.setEnabled(false);
+   this.mode='trackside';this.controls.enabled=false;
    return;
  }
- if(v==='helmet'){this.mode='helmet';this.head.set(0,0,0);this.helmetLook.reset();this.controls.enabled=false;this.free.setEnabled(false);return;}
- if(v==='onboard'){this.onboardMount.rotation.set(-8*T.MathUtils.DEG2RAD,Math.PI,0,'YXZ');this.mode='onboard';this.controls.enabled=false;this.free.setEnabled(false);return;}
- if(v==='free'){
-   if(this.mode!=='free' && this.car){
-     const distance=this.camera.position.distanceTo(this.car.position);
-     if(distance<5 || distance>200 || this.mode==='overview'){
-       this.camera.position.set(14,9,-22).applyQuaternion(this.car.quaternion).add(this.car.position);
-       this.camera.lookAt(this.car.position);
-     }
-   }
-   this.mode='free';this.controls.enabled=false;this.free.setEnabled(true);return;
+ if(v==='helmet'){this.mode='helmet';this.head.set(0,0,0);this.gridGaze=0;this.helmetLook.reset();this.controls.enabled=false;return;}
+ if(v==='onboard'){this.onboardMount.rotation.set(-8*T.MathUtils.DEG2RAD,Math.PI,0,'YXZ');this.mode='onboard';this.controls.enabled=false;return;}
+ this.controls.enabled=true;
+ this.mode='follow';
+ if(v==='hero' && this.car && this.cruise.awaitingStart){
+   // Keep the car and the overhead light bank in shot even on narrow displays.
+   const lateral=this.track.gridOffset();
+   const back=Math.max(7.4,6/this.camera.aspect);
+   this.targetPos=new T.Vector3(0,2.25,-back).multiplyScalar(this.displayScale).applyQuaternion(this.car.quaternion).add(this.car.position);
+   this.targetLook=new T.Vector3(-lateral*.26,1.76,2.5).multiplyScalar(this.displayScale).applyQuaternion(this.car.quaternion).add(this.car.position);
+   return;
  }
- this.free.setEnabled(false);this.controls.enabled=true;
- if(v==='track'){this.mode='overview';const pose=this.track.overview();this.targetPos=pose.position.multiplyScalar(this.displayScale);this.targetLook=pose.target.multiplyScalar(this.displayScale);return;}
- this.mode='follow';const presets:Record<Exclude<View,'trackside'|'track'|'free'|'onboard'|'helmet'>,number[]>={hero:this.camera.aspect>1.2?[5.6,2.4,6]:[8,4,10],bottom:[5,-3.5,5],top:[0,8,.01],side:[8,1,.1],front:[0,1.2,9],rear:[0,1.5,-9]};
+ const presets:Record<Exclude<View,'trackside'|'onboard'|'helmet'>,number[]>={hero:this.camera.aspect>1.2?[5.6,2.4,6]:[8,4,10],bottom:[5,-3.5,5],top:[0,8,.01],side:[8,1,.1],front:[0,1.2,9],rear:[0,1.5,-9]};
  const carPos=this.car?.position??new T.Vector3(),q=this.car?.quaternion??new T.Quaternion(),s=Math.sqrt(this.displayScale);
  if(v==='hero' && this.cruise.status==='idle')presets.hero[0]*=-1;
  this.targetPos=new T.Vector3().fromArray(presets[v]).multiplyScalar(s).applyQuaternion(q).add(carPos);this.targetLook=new T.Vector3(0,v==='bottom'?.15:.6,0).multiplyScalar(this.displayScale).applyQuaternion(q).add(carPos);
  }
- exploreCorner(index:number){const station=this.track.profile.turns[index];if(station===undefined)return;const pose=this.track.pose(station);this.targetPos=undefined;this.targetLook=undefined;this.camera.position.copy(pose.position.multiplyScalar(this.displayScale)).add(new T.Vector3(16,15,-25).applyQuaternion(pose.quaternion));this.camera.lookAt(pose.position);this.view('free');}
  toggleCruise(){if(!this.car)return;this.gridWingPreview=false;this.cruise.toggle();this.onCruise(this.cruise.snapshot());}
- resetGrid(){this.sparks.clear();this.tyreSmoke.clear();this.gridWingPreview=false;this.steering=0;this.wingTravel=0;this.cruise.reset();for(const w of Object.values(this.wheels)){w.angle=0;w.steer=0;w.spin.quaternion.identity();w.pivot.rotation.y=0;}this.rearLight.reset();this.lightTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());}
+ resetGrid(fromGrid=false){this.gantry.set(0,false);this.sparks.clear();this.tyreSmoke.clear();this.gridWingPreview=false;this.steering=0;this.wingTravel=0;this.cruise.reset(fromGrid);for(const w of Object.values(this.wheels)){w.angle=0;w.steer=0;w.spin.quaternion.identity();w.pivot.rotation.y=0;}this.rearLight.reset();this.lightTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());}
  setWire(v:boolean){this.wire=v;this.car?.traverse(o=>{if(o instanceof T.Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])if(m instanceof T.MeshStandardMaterial)m.wireframe=v;});}
  select(key:string|null){this.selected=key;this.onSelect(key);}
  pointerDown=(e:PointerEvent)=>{this.down=[e.clientX,e.clientY];
@@ -416,7 +429,7 @@ export class Inspector {
  roofCancel=(e:PointerEvent)=>{if(this.roofDrag?.id===e.pointerId)this.endRoofDrag();};
  helmetRecenter=()=>{if(this.mode==='helmet')this.helmetLook.recenter();};
  cockpitBlur=()=>{this.endRoofDrag();};
- pointerUp=(e:PointerEvent)=>{if(this.mode==='onboard'||this.mode==='helmet'){this.roofCancel(e);return;}if(this.mode==='free'||e.button!==0||Math.hypot(e.clientX-this.down[0],e.clientY-this.down[1])>5||!this.car)return;const r=this.renderer.domElement.getBoundingClientRect();this.pointer.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);this.ray.setFromCamera(this.pointer,this.camera);const hit=this.ray.intersectObject(this.car,true)[0];if(!hit){this.select(null);return;}let o:T.Object3D|null=hit.object;while(o&&!names[o.name])o=o.parent;this.select(o?.name??null);};
+ pointerUp=(e:PointerEvent)=>{if(this.mode==='onboard'||this.mode==='helmet'){this.roofCancel(e);return;}if(e.button!==0||Math.hypot(e.clientX-this.down[0],e.clientY-this.down[1])>5||!this.car)return;const r=this.renderer.domElement.getBoundingClientRect();this.pointer.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);this.ray.setFromCamera(this.pointer,this.camera);const hit=this.ray.intersectObject(this.car,true)[0];if(!hit){this.select(null);return;}let o:T.Object3D|null=hit.object;while(o&&!names[o.name])o=o.parent;this.select(o?.name??null);};
  // The hub follows the unsprung mass. The rubber takes up compression
  // against the road, so braking and bump travel reach the upright and links.
  private placeWheel(key:Corner,hub:number,steer:number){
@@ -448,7 +461,7 @@ export class Inspector {
  for(const lens of this.mirrorLampMaterials)lens.emissiveIntensity=pulse*1.6;
  for(const lens of this.rearLampMaterials)lens.emissiveIntensity=tail*1.6;
  this.tailPulse.value=tail*1.6;
- if(this.car)this.sparks.update(dt,this.cruise,this.chassis,this.displayScale,false);
+ if(this.car)this.sparks.update(dt,this.cruise);
  if(this.car&&oldPos&&oldQ&&(ds>0||this.cruise.recovering)&&this.mode==='follow'){
  let rotation=this.scratch.rotation.copy(this.car.quaternion).multiply(this.scratch.inverse.copy(oldQ).invert());
  if(this.heroFollow){
@@ -488,16 +501,21 @@ export class Inspector {
      T.MathUtils.clamp(-physics.acceleration*.0018,-.07,.10),
      T.MathUtils.clamp(ahead*Math.max(12,speed*.30)+physics.steer*.12,-.32,.32),
      T.MathUtils.clamp(-physics.ay*.0009,-.055,.055));
-   if(this.cruise.status==='running')this.headTime+=dt;
    this.head.lerp(target,1-Math.exp(-dt/ .16));
    const vibration=T.MathUtils.clamp(physics.suspension.heaveRate*.002,-.003,.003)+physics.flatSpotVibration;
-   this.camera.position.set(cameraRig.eye.position[0],cameraRig.eye.position[1]+vibration,cameraRig.eye.position[2]+this.head.x*.12).applyMatrix4(this.chassis.matrixWorld);
-   this.chassis.getWorldQuaternion(this.camera.quaternion);
-   const look=this.helmetLook.update(dt,-this.head.x,this.head.y);
-   this.camera.quaternion.multiply(this.scratch.headRotation.setFromEuler(this.scratch.euler.set(cameraRig.eye.pitch+look.pitch,Math.PI+look.yaw,this.head.z,'YXZ')));
+   // Look towards the actual gantry while stationary. Keep the same eye anchor
+   // and let the driver return to the road as the car launches.
+   let up=0;
+   if(drive.awaitingStart){
+     const signal=this.car.worldToLocal(this.scratch.eye.copy(this.gantry.centre).multiplyScalar(this.displayScale));
+     up=Math.atan2(signal.y-this.chassis.position.y-cameraRig.eye.position[1],Math.hypot(signal.x,signal.z))*.62;
+   }
+   this.gridGaze=T.MathUtils.damp(this.gridGaze,up,10,dt);
+   const look=this.helmetLook.update(dt,this.gridGaze-this.head.x,this.head.y);
+   this.helmetMount.sync(this.camera,look,this.head.z,vibration,this.head.x*.12);
  }
  else if(this.mode==='onboard'){this.onboardMount.getWorldPosition(this.camera.position);this.onboardMount.getWorldQuaternion(this.camera.quaternion);this.camera.position.y+=T.MathUtils.clamp(this.cruise.dynamics.suspension.heaveRate*.0015,-.002,.002)+this.cruise.dynamics.flatSpotVibration*.7;}
- else if(this.mode==='free')this.free.tick(dt);else{this.controls.autoRotate=this.rotate&&this.mode==='follow';this.controls.autoRotateSpeed=.65;this.controls.update(dt);}
+ else{this.controls.autoRotate=this.rotate&&this.mode==='follow';this.controls.autoRotateSpeed=.65;this.controls.update(dt);}
  const moving=this.cruise.status!=='idle';
 
  for(const [key,w] of Object.entries(this.wheels)){
@@ -521,15 +539,15 @@ export class Inspector {
  for(const [key,fx] of Object.entries(this.tireEffects)){
    const wheel=this.wheels[key];
    fx.shadow.position.y=-wheel.pivot.position.y+.009;
-   fx.shadow.visible=!under && this.roadStyle!=='outline';
+   fx.shadow.visible=!under;
    const exposure=T.MathUtils.smoothstep(this.cruise.dynamics.tyres[key as Corner].omega,15,160);
    fx.mat.opacity=.24*exposure;fx.streaks.visible=exposure>.01;
  }
- this.shadow.visible=!under && this.roadStyle!=='outline';
+ this.shadow.visible=!under;
  const speed=this.cruise.speed;
  this.cockpitProjection();
  const fov=this.mode==='trackside' && this.car?T.MathUtils.clamp(2*Math.atan(12/Math.max(1,this.camera.position.distanceTo(this.car.position)))*T.MathUtils.RAD2DEG,10,52):this.mode==='helmet'?cameraRig.eye.verticalFov:this.mode==='onboard'?cameraRig.lens.verticalFov:42+(this.mode==='follow' && !under?8*T.MathUtils.smoothstep(speed,12,86):0);
- if(Math.abs(this.camera.fov-fov)>.02){this.camera.fov=this.mode==='onboard'||this.mode==='trackside'?fov:T.MathUtils.damp(this.camera.fov,fov,4,dt);this.camera.updateProjectionMatrix();}
+ if(Math.abs(this.camera.fov-fov)>.02){this.camera.fov=this.mode==='helmet'||this.mode==='onboard'||this.mode==='trackside'?fov:T.MathUtils.damp(this.camera.fov,fov,4,dt);this.camera.updateProjectionMatrix();}
  if(this.cruise.status==='idle'){
    this.wingTravel=T.MathUtils.clamp(this.wingTravel+(this.gridWingPreview?1:-1)*dt/.30,0,1);
  }else this.wingTravel=this.cruise.wingTravel;
@@ -538,7 +556,11 @@ export class Inspector {
  if(this.flow?.mesh.visible && this.car){
    const mesh=this.flow.mesh;
    mesh.position.copy(this.car.position);mesh.quaternion.copy(this.car.quaternion);mesh.scale.copy(this.car.scale);
-   const speed=this.cruise.speed,beta=Math.atan2(this.cruise.dynamics.vy,Math.max(1,speed));
+   const {dynamics}=this.cruise;
+   const beta=Math.atan2(dynamics.vy,Math.max(1,speed));
+   // Stationary inspection uses a tunnel inlet only; leave wheels and vehicle forces at rest.
+   const inlet=!moving && speed===0?previewWind:speed;
+   const steer=moving?dynamics.steer:(this.wheels.FL.steer+this.wheels.FR.steer)*.5;
    this.chassis.updateMatrix();
    this.flow.uniforms.toChassis.value.copy(this.chassis.matrix).invert();
    ['FL','FR','RL','RR'].forEach((key,i)=>{
@@ -547,20 +569,24 @@ export class Inspector {
      this.flow!.omega[i]=moving?this.cruise.dynamics.tyres[key as Corner].omega:speed/w.radius;
      this.flow!.uniforms.wheelAxis.value[i].copy(w.axis).applyQuaternion(w.pivot.quaternion).normalize();
    });
-   this.flow.update(this.cruise.status==='paused'?0:dt,speed,blend,beta,this.cruise.dynamics.suspension.frontGap,this.cruise.dynamics.suspension.rearGap,this.cruise.dynamics.steer,dt,this.cruise.dynamics.yawRate);
+   this.flow.update(this.cruise.status==='paused'?0:dt,inlet,blend,beta,
+     dynamics.suspension.frontGap,dynamics.suspension.rearGap,steer,dt,dynamics.yawRate);
  }
  if(this.pressureEnabled){
    const platform=this.cruise.dynamics.suspension;
    this.pressure?.update(blend,platform.beta,this.cruise.speed,platform.frontGap,platform.rearGap);
  }
- this.track.setStyle(this.roadStyle,under);this.mirrorFlash?.update(this.camera,pulse);this.renderer.render(this.scene,this.camera);
+ this.onStartFrame?.(performance.now());
+ this.track.setUnderbodyView(under);
+ this.daylight.update(this.camera,this.car,dt,this.cruise.status==='running',under,blend,this.flow?.mesh.visible);this.mirrorFlash?.update(this.camera,pulse);
+ const drawCalls=this.renderView();
  const metrics=this.metrics;metrics.frames++;metrics.elapsed+=dt;metrics.cpu+=performance.now()-now;
  if(now-metrics.last>1000){
    const canvas=this.renderer.domElement;
    canvas.dataset.frameMs=(metrics.elapsed*1000/metrics.frames).toFixed(2);
    canvas.dataset.mainMs=(metrics.cpu/metrics.frames).toFixed(2);
    canvas.dataset.pixelRatio=String(this.renderer.getPixelRatio());
-   canvas.dataset.drawCalls=String(this.renderer.info.render.calls);
+   canvas.dataset.drawCalls=String(drawCalls);
    canvas.dataset.flowFirstFrameMs=String(this.flow?.stats.firstFrameMs??-1);
    canvas.dataset.flowSolveMs=(this.flow?.stats.solveMs??0).toFixed(2);
    metrics.frames=metrics.elapsed=metrics.cpu=0;metrics.last=now;
@@ -568,13 +594,19 @@ export class Inspector {
  if(now-this.lastTelemetry<100)return;this.lastTelemetry=now;this.onCruise({...this.cruise.snapshot(),flowRatio:this.flow?.mesh.visible?this.flow.stats.localRatio:undefined});
 
  };
+ private renderView(){
+   this.renderer.render(this.scene,this.camera);
+   const calls=this.renderer.info.render.calls;
+   this.optics.render(this.renderer,this.camera,this.daylight.direction,this.mode);
+   return calls+this.renderer.info.render.calls;
+ }
  private replayCamera=new T.PerspectiveCamera(76,2,.05,15000);
  reviewImage(canvas:HTMLCanvasElement,f:ReviewFrame){
    const car=this.car;if(!car)return;
    const pos=car.position.clone(),q=car.quaternion.clone(),roll=this.chassis.rotation.clone(),height=this.chassis.position.y;
    const rack=this.steeringWheel?.rotation.z??0;
    car.position.copy(f.position).multiplyScalar(this.displayScale);car.position.y+=rootClearance*this.displayScale;car.quaternion.copy(f.rotation);
-   this.chassis.position.y=.30-staticDrop+f.heave;this.chassis.rotation.set(f.pitch,0,f.roll,'YXZ');
+   this.chassis.position.y=pivotHeight-staticDrop+f.heave;this.chassis.rotation.set(staticRake+f.pitch,0,f.roll,'YXZ');
    for(const [name,w] of Object.entries(this.wheels)){
      this.placeWheel(name as Corner,f.hubs[name as Corner],name.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,f.rack):0);
    }
@@ -592,8 +624,8 @@ export class Inspector {
    for(const [key,w] of Object.entries(this.wheels))this.placeWheel(key as Corner,this.cruise.dynamics.suspension.hub[key as Corner],w.steer);
    this.updateLinks?.();
    if(this.steeringWheel)this.steeringWheel.rotation.z=rack;
-   this.lcdTime=0;this.updateWheelLCD();this.cameraHousing?.setVisible(this.mode!=='onboard');renderer.render(this.scene,this.camera);
+   this.lcdTime=0;this.updateWheelLCD();this.cameraHousing?.setVisible(this.mode!=='onboard');this.renderView();
  }
  disposeObject(o:T.Object3D){const textures=new Set<T.Texture>();o.traverse(n=>{if(n instanceof T.Mesh||n instanceof T.Line||n instanceof T.Points){n.geometry.dispose();for(const m of Array.isArray(n.material)?n.material:[n.material]){for(const value of Object.values(m))if(value instanceof T.Texture)textures.add(value);m.dispose();}}});for(const t of textures)t.dispose();}
- dispose(){this.endRoofDrag();window.removeEventListener('blur',this.cockpitBlur);this.renderer.domElement.removeEventListener('dblclick',this.helmetRecenter);this.flow?.dispose();this.pressure?.dispose();this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.mirrorFlash?.dispose();Object.values(this.tyreViews).forEach(v=>v.dispose());this.wheelLCD?.dispose();this.destroyed=true;cancelAnimationFrame(this.frame);this.resize.disconnect();this.controls.dispose();this.free.dispose();this.renderer.domElement.removeEventListener('pointerdown',this.pointerDown);this.renderer.domElement.removeEventListener('pointerup',this.pointerUp);this.renderer.domElement.removeEventListener('lostpointercapture',this.roofCancel);this.renderer.domElement.removeEventListener('pointercancel',this.roofCancel);this.renderer.domElement.removeEventListener('pointermove',this.roofMove);this.disposeObject(this.scene);this.env.dispose();this.renderer.dispose();this.renderer.domElement.remove();}
+ dispose(){this.endRoofDrag();window.removeEventListener('blur',this.cockpitBlur);this.renderer.domElement.removeEventListener('dblclick',this.helmetRecenter);this.flow?.dispose();this.pressure?.dispose();this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.mirrorFlash?.dispose();Object.values(this.tyreViews).forEach(v=>v.dispose());this.wheelLCD?.dispose();this.destroyed=true;cancelAnimationFrame(this.frame);this.resize.disconnect();this.controls.dispose();this.renderer.domElement.removeEventListener('pointerdown',this.pointerDown);this.renderer.domElement.removeEventListener('pointerup',this.pointerUp);this.renderer.domElement.removeEventListener('lostpointercapture',this.roofCancel);this.renderer.domElement.removeEventListener('pointercancel',this.roofCancel);this.renderer.domElement.removeEventListener('pointermove',this.roofMove);this.optics.dispose();this.daylight.dispose();this.disposeObject(this.scene);this.renderer.dispose();this.renderer.domElement.remove();}
 }

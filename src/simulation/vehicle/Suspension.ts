@@ -1,20 +1,24 @@
-import {nominalGap,platformForces} from './AeroPlatform';
+import {PlankContact} from './PlankContact';
+import {nominalGap,platformForces,frontStation,rearStation,staticRake,staticDrop,rootClearance,pivotHeight} from './AeroPlatform';
 /** Four contact patches and sprung-body heave/roll/pitch. SI, +X left, +Z forward.
  * Parameters are explicit engineering estimates, not team telemetry calibration.
  * Wheel displacement is relative to the local road tangent. */
-export const suspensionParameters={cgHeight:.30,rollInertia:210,pitchInertia:1100,frontTrack:1.60,rearTrack:1.55,frontSpring:154000,rearSpring:174000,compressionRatio:.78,reboundRatio:.94,frontAntiRoll:22000,rearAntiRoll:17000,travel:.038,bumpRate:650000,brakeFront:.57,loadExponent:.90};
+export const suspensionParameters={cgHeight:pivotHeight,rollInertia:210,pitchInertia:1100,frontTrack:1.60,rearTrack:1.55,frontSpring:154000,rearSpring:174000,compressionRatio:.78,reboundRatio:.94,frontAntiRoll:22000,rearAntiRoll:17000,travel:.040,bumpRate:550000,brakeFront:.57,loadExponent:.90};
 export type Corner='FL'|'FR'|'RL'|'RR';
 export const corners:Corner[]=['FL','FR','RL','RR'];
 export function tyreCapacity(load:number,reference:number,mu:number){
  return mu*reference*Math.pow(Math.max(0,load)/reference,suspensionParameters.loadExponent);
 }
 export function aeroForces(speed:number,opening:number,heave=0,pitch=0){
- return platformForces(speed,opening,nominalGap.front+heave-1.25*pitch,nominalGap.rear+heave+1.25*pitch);
+ return platformForces(speed,opening,nominalGap.front+heave-frontStation*pitch,nominalGap.rear+heave-rearStation*pitch);
 }
 export class Suspension {
+ readonly plank=new PlankContact();
+ get bodyPitch(){return staticRake+this.pitch;}
+ get bodyHeight(){return pivotHeight-staticDrop+this.heave;}
  frontRoad=0;rearRoad=0;beta=0;
- get frontGap(){return nominalGap.front+this.heave-1.25*this.pitch-this.frontRoad;}
- get rearGap(){return nominalGap.rear+this.heave+1.25*this.pitch-this.rearRoad;}
+ get frontGap(){return nominalGap.front+this.heave-frontStation*this.pitch-this.frontRoad;}
+ get rearGap(){return nominalGap.rear+this.heave-rearStation*this.pitch-this.rearRoad;}
  roll=0;pitch=0;heave=0;rollRate=0;pitchRate=0;heaveRate=0;frontDownforce=0;downforce=0;drag=0;
  surfaceGrip:Record<Corner,number>={FL:1,FR:1,RL:1,RR:1};
  ground:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
@@ -26,7 +30,7 @@ export class Suspension {
  loads:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  travel:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  constructor(public mass:number,public a:number,public b:number){this.reset();}
- reset(){this.frontRoad=this.rearRoad=this.beta=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
+ reset(){this.plank.reset();this.frontRoad=this.rearRoad=this.beta=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
  // Each rolling patch filters only its own elevation and vertical velocity.
  sampleRoad(key:Corner,height:number,dt:number){
    if(dt<=0)return;
@@ -35,6 +39,7 @@ export class Suspension {
    this.groundRate[key]=change/dt;
  }
  step(dt:number,speed:number,ax:number,ay:number,slope:number,verticalAcceleration=0,opening=0){
+ for(const patch of this.plank.patches)patch.work=0;
  const steps=Math.ceil(dt*1200);
  for(let i=0;i<steps;i++)this.integrate(dt/steps,speed,ax,ay,slope,verticalAcceleration,opening);
  // Report stroke at the end of the step, in the same pose as the wheel rig.
@@ -64,7 +69,7 @@ export class Suspension {
  // Digressive damping: retain body control at low shaft speed while letting
  // a fast kerb strike move the wheel without an equally sharp body impulse.
  const dampingForce=(velocity:number)=>damper*velocity*(.32+.68/(1+Math.abs(velocity)/.22));
- const stop=2e6*Math.sign(compression)*Math.max(0,Math.abs(compression)-p.travel);
+ const stop=1.6e6*Math.sign(compression)*Math.max(0,Math.abs(compression)-p.travel);
  const extra=spring*compression+dampingForce(rate)+bump+stop+arb*(front?twistFront:twistRear)/(2*x);
  const base=this.mass*g*(front?this.b:this.a)/L/2;
  // Incremental tyre and suspension forces around the static equilibrium.
@@ -76,10 +81,20 @@ export class Suspension {
  vertical+=reaction;
  rollMoment+=x*reaction;pitchMoment-=z*reaction;
  }
- // Skid blocks support the chassis only after physical road contact.
- for(const z of [1.25,-1.25]){
-   const gap=z>0?this.frontGap:this.rearGap;
-   if(gap<0){const reaction=Math.min(60000,-gap*1.2e6+Math.max(0,-this.heaveRate+z*this.pitchRate)*6000);vertical+=reaction;pitchMoment-=z*reaction;}
+ // Distributed compliant contact. Each patch contributes only its share
+ // of the plank stiffness, including one-sided support on kerbs.
+ const cp=Math.cos(this.bodyPitch),sp=Math.sin(this.bodyPitch),cr=Math.cos(this.roll),sr=Math.sin(this.roll);
+ for(const patch of this.plank.patches){
+   const {x,y,z,projection}=patch;
+   const gap=(this.bodyHeight+rootClearance+cp*(sr*x+cr*y)-sp*z-patch.road)*projection;
+   patch.gap=gap;patch.force=0;
+   if(!patch.active || gap>=0)continue;
+   const approach=(-this.heaveRate+z*this.pitchRate-x*this.rollRate)*projection;
+   const force=Math.max(0,Math.min(12000,-gap*800000+approach*1800));
+   patch.force=force;
+   patch.work+=patch.mu*force*patch.slip*dt;
+   const support=force*projection;
+   vertical+=support;rollMoment+=x*support;pitchMoment-=z*support;
  }
  // Aero force applied at its front/rear balance; gravity along slope participates in pitch transfer.
  this.heaveRate+=dt*((vertical-this.downforce)/this.mass-verticalAcceleration);

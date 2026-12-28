@@ -1,3 +1,8 @@
+import {CircuitTrack} from '../../src/tracks/CircuitTrack';
+import {ardennesRoute} from '../../src/scene/environment/Landscape';
+import {build as buildArdennes} from '../../src/scene/environment/ardennes.worker';
+import {HelmetMount} from '../../src/scene/camera/HelmetMount';
+import cameraRig from '../../vehicles/rb22/rig/cameras.json';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as T from 'three';
@@ -7,6 +12,23 @@ import {CircuitSession} from '../../src/app/CircuitSession';
 import {circuitData} from '../../src/tracks/CircuitRegistry';
 import {Gearbox} from '../../src/simulation/vehicle/Gearbox';
 import {HelmetLook,helmetLookLimits} from '../../src/scene/camera/HelmetLook';
+
+test('helmet stays at the current chassis eye across motion, suspension and resets before rendering',()=>{
+ const car=new T.Group(),body=new T.Group(),mount=new HelmetMount(),camera=new T.PerspectiveCamera();
+ car.scale.setScalar(1.25);car.add(body);body.add(mount);
+ car.updateMatrixWorld(true);
+ for(const distance of [0,1.6,4.4,480,2110,0]){
+   car.position.set(distance,12,1.5*distance);car.rotation.y=distance*.03;
+   body.position.y=.28+.02*Math.sin(distance);
+   body.rotation.set(.03,-.01,.04);
+   mount.sync(camera,{pitch:.14,yaw:-.45},.02,.003,.009);
+   const eye=new T.Vector3().fromArray(cameraRig.eye.position).add(new T.Vector3(0,.003,.009));
+   assert.ok(body.worldToLocal(camera.position.clone()).distanceTo(eye)<1e-8);
+   const q=body.getWorldQuaternion(new T.Quaternion()).multiply(mount.quaternion);
+   assert.ok(camera.quaternion.angleTo(q)<1e-6);
+   assert.equal(camera.scale.x,1);
+ }
+});
 
 test('helmet look bounds include automatic corner gaze and tighten pitch at full head rotation',()=>{
  const look=new HelmetLook();
@@ -70,8 +92,8 @@ test('energy warning uses accepted power; braking remains a separate visual trig
  lamp.update(state({time:.1,electricKw:gearbox.electricKw}));assert.equal(lamp.mode,'recovery');
 });
 test('first-entry and switched-camera resets produce the same car-relative pose',()=>{
- function fixture(previous:string){const inspector=Object.create(Inspector.prototype) as Inspector;const car=new T.Group();car.position.set(50,4,-12);car.rotation.y=.72;Object.assign(inspector,{car,camera:new T.PerspectiveCamera(76,1.6,.02,15000),displayScale:1.25,session:{cruise:{status:'idle'}},controls:{target:new T.Vector3(100,10,200),enableDamping:true,autoRotate:true,update(){}},free:{setEnabled(){}},mode:previous,rotate:true});inspector.camera.position.set(900,400,-100);inspector.resetCamera();return inspector;}
- const first=fixture('follow'),switched=fixture('overview');
+ function fixture(previous:string){const inspector=Object.create(Inspector.prototype) as Inspector;const car=new T.Group();car.position.set(50,4,-12);car.rotation.y=.72;Object.assign(inspector,{car,camera:new T.PerspectiveCamera(76,1.6,.02,15000),displayScale:1.25,session:{cruise:{status:'idle'}},controls:{target:new T.Vector3(100,10,200),enableDamping:true,autoRotate:true,update(){}},mode:previous,rotate:true});inspector.camera.position.set(900,400,-100);inspector.resetCamera();return inspector;}
+ const first=fixture('follow'),switched=fixture('trackside');
  assert.equal(defaultView,'hero');assert.equal(switched.mode,'follow');assert.equal(switched.heroFollow,true);assert.equal(switched.rotate,false);
  assert.deepEqual(first.camera.position,switched.camera.position);assert.deepEqual(first.controls.target,switched.controls.target);assert.equal(switched.camera.fov,42);assert.equal(switched.targetPos,undefined);
 });
@@ -137,4 +159,49 @@ test('wheel display follows live energy, lap time, delta, tyres and exact rpm at
  fields.length=0;display.lcdTime=-1000;
  update.call(display,{speed:0,rpm:5000,gear:0,t:12.4,telemetry:{energy:.4,electricKw:-12,aeroZone:0,delta:.32,tyres:{FL:{temperature:105,pressure:180,wear:8}}}});
  assert.ok(fields.includes('N'));assert.ok(fields.includes('ERS 40%'));assert.ok(fields.includes('0:12.4'));assert.ok(fields.includes('105°'));
+});
+
+test('La Source barriers follow both sides of the hairpin and leave the pit exit clear',()=>{
+ const track=new CircuitTrack(circuitData('be-1925'),false);
+ const {wall,net,terrain}=buildArdennes(ardennesRoute(track));
+ const geometry=new T.BufferGeometry();
+ geometry.setAttribute('position',new T.BufferAttribute(wall.positions,3));
+ geometry.setIndex(new T.BufferAttribute(wall.indices,1));
+ const barrier=new T.Mesh(geometry,new T.MeshBasicMaterial({side:T.DoubleSide}));
+ try{
+   const bounds=new T.Box3(),ray=new T.Raycaster(),p=new T.Vector3(),q=new T.Vector3(),r=new T.Vector3();
+   for(let s=175;s<=301;s++)bounds.expandByPoint(track.point(s));
+   bounds.expandByScalar(40);
+   for(let s=196;s<=290;s+=2){
+     const centre=track.point(s);
+     ray.ray.origin.copy(centre);ray.ray.origin.y+=.5;
+     for(const side of [-1,1]){
+       ray.ray.direction.copy(track.point(s,side)).sub(centre).setY(0).normalize();
+       const hit=ray.intersectObject(barrier,false)[0];
+       assert.ok(hit && hit.distance>track.width(s,side) && hit.distance<(side<0?14:40),
+         `barrier at ${s} m, side ${side}, distance ${hit?.distance}`);
+     }
+   }
+   for(const {indices,positions} of [wall,net]){
+     for(let i=0;i<indices.length;i+=3){
+       p.fromArray(positions,indices[i]*3);
+       if(!bounds.containsPoint(p))continue;
+       q.fromArray(positions,indices[i+1]*3);
+       for(let j=0;j<=8;j++){
+         r.lerpVectors(p,q,j/8);
+         assert.equal(track.surface.query(r),undefined,`barrier above road at ${r.toArray()}`);
+       }
+     }
+   }
+   // Distant terrain shares its full perimeter with the high-detail patches.
+   let area=0;
+   for(let i=0;i<terrain.indices.length;i+=3){
+     p.fromArray(terrain.positions,terrain.indices[i]*3);
+     q.fromArray(terrain.positions,terrain.indices[i+1]*3);
+     r.fromArray(terrain.positions,terrain.indices[i+2]*3);
+     const projected=q.sub(p).cross(r.sub(p)).y*.5;
+     assert.ok(projected>0);area+=projected;
+   }
+   assert.ok(Math.abs(area-(328*12)**2)<1 && terrain.indices.length/3<110000);
+ }finally{geometry.dispose();barrier.material.dispose();track.dispose();}
 });

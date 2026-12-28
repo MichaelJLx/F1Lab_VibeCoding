@@ -1,13 +1,18 @@
 import rig from '../../../vehicles/rb22/rig/suspension.json';
 
 // Model-space floor samples in metres; ground effect coefficients are estimates.
-export const staticDrop=.028;
+export const staticDrop=.043;
+export const staticRake=.22*Math.PI/180;
 export const rootClearance=.012/1.25;
+export const pivotHeight=.30;
 export const floorSamples=rig.probes;
-const front=floorSamples.find(v=>v[2]===1.25)!;
-const rear=floorSamples.find(v=>v[2]===-1.25)!;
-export const nominalGap={front:front[1]+rootClearance-staticDrop,rear:rear[1]+rootClearance-staticDrop};
-const heightMap=[[0,.72],[.015,.89],[.035,1.035],[.055,1.06],[.095,1],[.14,.88],[.20,.80]];
+export const frontStation=floorSamples[0][2],rearStation=floorSamples[floorSamples.length-1][2];
+function clearance([,y,z]:number[]){
+ return rootClearance+pivotHeight-staticDrop+(y-pivotHeight)*Math.cos(staticRake)-z*Math.sin(staticRake);
+}
+export const nominalGap={front:clearance(floorSamples[0]),rear:clearance(floorSamples[floorSamples.length-1])};
+// Reference efficiency to the flat plank rather than its upturned ends.
+const heightMap=[[0,.76],[.006,.94],[.018,1.045],[.035,1.06],[.075,1],[.12,.88],[.18,.80]];
 function floorEfficiency(gap:number){
  for(let i=1;i<heightMap.length;i++){
    const [x,y]=heightMap[i], [a,b]=heightMap[i-1];

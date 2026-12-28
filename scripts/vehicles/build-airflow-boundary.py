@@ -15,6 +15,7 @@ def array(index):
     width={'VEC3':3,'SCALAR':1}[a['type']]
     return np.ndarray((a['count'],width),dtype,data,v.get('byteOffset',0)+a.get('byteOffset',0),strides=(v.get('byteStride',width*dtype.itemsize),dtype.itemsize))
 rigdir=root/'vehicles/rb22/rig'
+edge=json.loads((rigdir/'suspension.json').read_text())['diffuser']
 flaps=json.loads((rigdir/'active-wings.json').read_text())
 hinges=json.loads((rigdir/'wing-hinges.json').read_text())
 links=json.loads((rigdir/'wing-actuators.json').read_text())
@@ -28,7 +29,12 @@ for node in gltf['nodes']:
     assert 'matrix' not in node and not node.get('translation') and not node.get('rotation')
     for j,p in enumerate(gltf['meshes'][node['mesh']]['primitives']):
         if gltf['materials'][p.get('material',0)].get('alphaMode')=='BLEND':continue
-        pos=array(p['attributes']['POSITION']); tris=pos[array(p['indices']).reshape(-1,3)]
+        pos=array(p['attributes']['POSITION'])
+        if name in ('floor','rear-wing'):
+            pos=pos.copy()
+            mask=(pos[:,1]<edge['top']) & (pos[:,2]<=edge['maxZ']) & (np.abs(pos[:,0])>=edge['minX'])
+            pos[mask,1]=edge['top']-(edge['top']-pos[mask,1])*edge['scale']
+        tris=pos[array(p['indices']).reshape(-1,3)]
         owner=np.zeros(len(tris),np.int8)
         if name in flaps:
             base=1 if name=='front-wing' else 3

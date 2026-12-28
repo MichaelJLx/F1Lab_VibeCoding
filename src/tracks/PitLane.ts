@@ -20,20 +20,20 @@ export class PitLane {
    return edge.lerp(race,t*t*t*(10-15*t+6*t*t));
  }
  blend(s:number){const a=this.track.layout.pit.approach;return a.kind==='blend'?T.MathUtils.smoothstep(s,...a.blendIn!)*(1-T.MathUtils.smoothstep(s,...a.blendOut!)):T.MathUtils.smootherstep(s,this.entry,this.entry+35)*(1-T.MathUtils.smootherstep(s,this.exit-30,this.exit));}
+ dividerFoot(s:number){
+   const {inner,left}=this.edges(s);
+   const foot=inner.addScaledVector(left,.4);
+   return !this.track.surface.onJunction(foot.clone().addScaledVector(left,.6)) &&
+     !this.track.surface.onJunction(foot) ? foot : undefined;
+ }
  // Modelled divider in the available median. Both ends stop before the merge paint.
  fence(){
    const frame:number[]=[],wire:number[]=[];
    const posts:T.Vector3[]=[];
    const baseHeight=.55,meshHeight=1.45,pitch=.16;
-   const row=(s:number)=>{
-     const {inner,left}=this.edges(s);
-     const foot=inner.addScaledVector(left,.4);
-     return !this.track.surface.onJunction(foot.clone().addScaledVector(left,.6)) &&
-       !this.track.surface.onJunction(foot) ? foot : undefined;
-   };
    let previous:T.Vector3|undefined;
    for(let s=this.limitEntry;s<=this.exit;s+=4){
-     const next=row(s);
+     const next=this.dividerFoot(s);
      if(next)posts.push(next);
      if(previous && next){
        const a=previous,b=next,length=a.distanceTo(b);
