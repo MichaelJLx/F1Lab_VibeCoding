@@ -41,6 +41,13 @@
       "derivedFrom": "../layout/fia-2026-circuit-map-f540565b.pdf",
       "kind": "FIA pit diagram text and posted speed sign",
       "sha256": "2c4e8ac0ed6ff69673eee3a768c7909a3ee77d1b850269c6ca6f8d5663cf5cd6"
+    },
+    {
+      "file": "pit-profile.json",
+      "year": 2026,
+      "url": "https://lulop.com/en_EN/post/show/350259/2026-canadian-grand-prix-previ.html",
+      "sha256": "45af9169b5a0d40edd109e2bd61806e4bde39362f89e9e40212c94af6563f5c7",
+      "kind": "Derived pit layout controls. See pit-profile.json for drawing year and length basis."
     }
   ]
 }

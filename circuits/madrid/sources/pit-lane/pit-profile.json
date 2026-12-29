@@ -1,0 +1,60 @@
+{
+  "drawing": "../layout/fia-2026-circuit-map.pdf",
+  "page": 3,
+  "drawingYear": 2026,
+  "lengthM": 560,
+  "lengthBasis": "total-length-estimate",
+  "year": 2026,
+  "source": "https://www.williamsf1.com/articles/ac591f6f-c39f-4302-b387-a139e1540a7a/the-spanish-gp-watchlist",
+  "anchor": "midpoint",
+  "station": 210,
+  "garage": {
+    "start": 40,
+    "end": 372,
+    "side": -1,
+    "gap": [
+      166,
+      248,
+      17
+    ],
+    "labels": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "",
+      "8",
+      "9",
+      "10",
+      "11",
+      "",
+      "12",
+      "13",
+      "14",
+      "15",
+      "16",
+      "17",
+      "18",
+      "19",
+      "",
+      "20",
+      "21",
+      "22",
+      "23",
+      "",
+      "24",
+      "25",
+      "26",
+      "27",
+      "28",
+      "29"
+    ]
+  },
+  "redBullDoors": [
+    "10",
+    "11"
+  ]
+}

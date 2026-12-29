@@ -41,6 +41,13 @@
       "derivedFrom": "../layout/fia-2026-circuit-map.pdf",
       "kind": "FIA pit diagram text and posted speed sign",
       "sha256": "57f5a4d3a0dc290756411cd7637364d23dea38b047c60dddea2a5023b80f4467"
+    },
+    {
+      "file": "pit-profile.json",
+      "year": 2026,
+      "url": "https://api.openf1.org/v1/pit?session_key=11234",
+      "sha256": "b50f20faa7e36a5aea6bcdec11c5324cf5fc76ceee4c841acde93e6be2ebbb60",
+      "kind": "Derived pit layout controls. See pit-profile.json for drawing year and length basis."
     }
   ]
 }

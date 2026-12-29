@@ -1,6 +1,7 @@
 import * as T from 'three';
+import {CameraMotion} from './CameraMotion';
 
-// A stable mask in visor space. Red stores fine wipe arcs, green stores dust.
+// A stable mask in visor space. R: wipe scratches, G: grit, B: oily film.
 // Generate it once, only when the helmet is actually used.
 function visorWear(){
  const canvas=document.createElement('canvas');
@@ -14,21 +15,38 @@ function visorWear(){
  };
  ctx.globalCompositeOperation='lighter';
  ctx.strokeStyle='#f00';ctx.lineCap='round';
- for(let i=0;i<115;i++){
+ for(let i=0;i<145;i++){
    const x=rand()*canvas.width,y=rand()*canvas.height;
    const length=7+rand()**3*112;
    const angle=.48*(x/768-1)+(rand()-.5)*1.6;
    ctx.save();ctx.translate(x,y);ctx.rotate(angle);
-   ctx.globalAlpha=.28+rand()*.63;ctx.lineWidth=.55+rand()*.9;
-   ctx.beginPath();ctx.moveTo(0,0);
-   ctx.quadraticCurveTo(length*.48,0,length,length*length*.00056);
-   ctx.stroke();ctx.restore();
+   const tracks=i%6===0?4:1;
+   for(let j=0;j<tracks;j++){
+     const d=j*rand()*3;
+     ctx.globalAlpha=(.32+rand()*.64)/(1+j*.8);ctx.lineWidth=.7+rand()*.9;
+     ctx.beginPath();ctx.moveTo(j*rand()*8,d);
+     ctx.quadraticCurveTo(length*.48,d,length,d+length*length*.00056);
+     ctx.stroke();
+   }
+   ctx.restore();
  }
  ctx.fillStyle='#0f0';
- for(let i=0;i<460;i++){
-   ctx.globalAlpha=.2+rand()*.65;
-   ctx.beginPath();ctx.arc(rand()*canvas.width,rand()*canvas.height,.45+rand()**4*1.6,0,2*Math.PI);
+ for(let i=0;i<740;i++){
+   const x=rand()*canvas.width,y=rand()*canvas.height,r=.55+rand()**5*2.5;
+   ctx.globalAlpha=.32+rand()*.65;
+   ctx.beginPath();ctx.ellipse(x,y,r,r*(.6+rand()*.7),rand()*Math.PI,0,2*Math.PI);
    ctx.fill();
+ }
+ // Soft residue streaks collect around the edges of the tear-off.
+ const film=ctx.createRadialGradient(0,0,0,0,0,1);
+ film.addColorStop(0,'#00f');film.addColorStop(1,'#000');
+ ctx.fillStyle=film;
+ for(let i=0;i<75;i++){
+   const x=rand()*canvas.width,y=rand()*canvas.height;
+   ctx.save();ctx.translate(x,y);ctx.rotate(.55*(x/768-1)+(rand()-.5)*.3);
+   ctx.scale(12+rand()**2*105,3+rand()**2*22);
+   ctx.globalAlpha=.24+rand()*.48;
+   ctx.fillRect(-1,-1,2,2);ctx.restore();
  }
  return new T.CanvasTexture(canvas);
 }
@@ -36,12 +54,28 @@ function visorWear(){
 // Work in display space, after the scene's ACES pass. Copy only the resolved
 // colour buffer, so MSAA, transparency and custom emissive materials stay intact.
 export class CameraOptics {
+ readonly motion=new CameraMotion();
  private buffer?:T.FramebufferTexture;
  private size=new T.Vector2();
+ private viewport=new T.Vector4();
+ private reduced=false;
+ // Keep the browser's multisampled canvas fixed. Only shade and copy
+ // the active region, then resolve the optics across the full display.
+ beginFrame(renderer:T.WebGLRenderer,scale:number){
+   renderer.getDrawingBufferSize(this.size);
+   this.reduced=scale<.999 && this.size.x>0 && this.size.y>0;
+   if(!this.reduced)return;
+   renderer.getViewport(this.viewport);
+   this.size.multiplyScalar(scale).round().clampScalar(1,Infinity);
+   const ratio=renderer.getPixelRatio();
+   renderer.setViewport(0,0,this.size.x/ratio,this.size.y/ratio);
+ }
  private screen=new T.OrthographicCamera(-1,1,1,-1,0,1);
  private material=new T.ShaderMaterial({
    uniforms:{
      frame:{value:null as T.FramebufferTexture|null},
+     moving:this.motion.enabled,travel:{value:this.motion.translation},turn:{value:this.motion.rotation},
+     streakLimit:this.motion.streakLimit,
      wear:{value:null as T.CanvasTexture|null},
      visor:{value:false},onboard:{value:false},sunView:{value:new T.Vector3()},
      rayScale:{value:new T.Vector2()},rayOffset:{value:new T.Vector2()}
@@ -57,8 +91,50 @@ export class CameraOptics {
      varying vec2 p;
      uniform sampler2D frame,wear;
      uniform bool visor,onboard;
+     uniform bool moving;
+     uniform float streakLimit;
+     uniform vec3 travel,turn;
      uniform vec3 sunView;
      uniform vec2 rayScale,rayOffset;
+     vec3 expose(vec2 uv,vec4 centre){
+       float depthCode=1.-centre.a;
+       if(!moving || depthCode<.004)return centre.rgb;
+       // Perspective flow: translation scales with inverse depth. Panning
+       // changes the ray even for distant objects and during a sideways look.
+       vec2 slope=(uv*2.-1.+rayOffset)*rayScale;
+       vec3 delta=travel*depthCode*depthCode+cross(turn,vec3(slope,-1.));
+       vec2 motion=.5*(delta.xy+slope*delta.z)/rayScale;
+       vec2 extent=vec2(textureSize(frame,0));
+       vec2 pixels=motion*extent;
+       // Keep the sight line readable while the verge, walls and near
+       // asphalt sweep past at their own projected velocities.
+       float edge=smoothstep(.015,.58,dot(p,p));
+       float limit=clamp(extent.x*streakLimit,4.,96.);
+       motion*=mix(.42,1.,edge)*inversesqrt(1.+dot(pixels,pixels)/(limit*limit));
+       float span=length(motion*extent);
+       if(span<.85)return centre.rgb;
+       // Symmetric pairs avoid shifting thin lines. More taps only for
+       // fast foreground pixels, with stable sub-pixel dithering on long trails.
+       int pairs=span<6.?2:(span<20.?4:6);
+       float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))-.5;
+       jitter*=smoothstep(6.,24.,span);
+       vec3 sum=centre.rgb;
+       float total=1.;
+       for(int i=1;i<=6;i++){
+         if(i>pairs)break;
+         float t=(float(i)+jitter)/(float(pairs)+.5);
+         vec2 offset=motion*(.5*t);
+         vec4 a=texture2D(frame,uv-offset);
+         vec4 b=texture2D(frame,uv+offset);
+         // The car and cockpit write no motion depth. Reject silhouettes
+         // across both ends of the exposure, including the halo and wheels.
+         vec2 gap=abs(vec2(a.a,b.a)-centre.a)/depthCode;
+         vec2 weights=(1.-smoothstep(vec2(.15),vec2(.48),gap))*(1.-.22*t*t);
+         sum+=a.rgb*weights.x+b.rgb*weights.y;
+         total+=weights.x+weights.y;
+       }
+       return sum/total;
+     }
      vec3 bright(vec2 coord){
        vec3 s=texture2D(frame,coord).rgb;
        // Include saturated red lamps even though their luma is low.
@@ -86,7 +162,7 @@ export class CameraOptics {
        }else if(onboard){
          uv-=.005*p*r2;
        }
-       vec3 c=texture2D(frame,uv).rgb;
+       vec3 c=expose(uv,texture2D(frame,uv));
        // Soft shoulder, slightly cooler shadows and gradual optical falloff.
        float luma=dot(c,vec3(.2126,.7152,.0722));
        c+=.095*c*(1.-c)*(2.*c-1.);
@@ -113,11 +189,18 @@ export class CameraOptics {
          vec3 ray=normalize(vec3((p+rayOffset)*rayScale,-1.));
          float incidence=max(dot(ray,sunView),0.);
          float sun=pow(incidence,12.)*smoothstep(.26,.88,luma);
-         float periphery=smoothstep(.12,.81,r2);
-         vec2 marks=texture2D(wear,.5+.5*p).rg*mix(.1,1.,periphery);
-         vec3 glint=vec3(.13+.36*sun)+spread*.27;
-         c+=((1.-c)*(.073*spread+marks.r*glint+vec3(1.,.91,.75)*.075*sun));
-         c+=marks.g*(glint*.84-c*.19);
+         float periphery=smoothstep(.045,.74,r2);
+         // Keep grit round on wide and narrow screens. The residue stays fixed
+         // to the visor while the reflected light changes with head movement.
+         float aspect=rayScale.x/(2.*rayScale.y);
+         vec2 maskUV=.5+.5*p*min(vec2(1.),vec2(aspect,1./aspect));
+         vec3 marks=texture2D(wear,maskUV).rgb*mix(.32,1.,periphery);
+         float grazingLight=pow(incidence,4.)*(.35+.65*luma);
+         vec3 glint=vec3(.25+.44*grazingLight)+spread*.34;
+         vec3 haze=vec3(.65,.72,.8)*(.085+.085*side)+.3*spread+vec3(.32,.28,.22)*grazingLight;
+         c+=(1.-c)*(.09*spread+marks.r*glint+marks.b*haze+vec3(1.,.91,.75)*.075*sun);
+         c+=marks.g*(glint*.72-c*.52);
+         c-=marks.b*c*.085;
          c*=1.-.065*smoothstep(.86,1.,abs(p.x));
          c*=1.-.22*smoothstep(.79,.94,edge);
          float seam=1.-smoothstep(.0,.032,abs(edge-.968));
@@ -129,7 +212,7 @@ export class CameraOptics {
  });
  private quad=new T.Mesh(new T.PlaneGeometry(2,2),this.material);
  render(renderer:T.WebGLRenderer,camera:T.PerspectiveCamera,sun:T.Vector3,mode:string){
-   const {x:w,y:h}=renderer.getDrawingBufferSize(this.size);
+   const {x:w,y:h}=this.size;
    if(!w || !h)return;
    const u=this.material.uniforms;
    if(!this.buffer || this.buffer.image.width!==w || this.buffer.image.height!==h){
@@ -146,6 +229,7 @@ export class CameraOptics {
    u.rayScale.value.set(1/projection[0],1/projection[5]);
    u.rayOffset.value.set(projection[8],projection[9]);
    renderer.copyFramebufferToTexture(this.buffer);
+   if(this.reduced)renderer.setViewport(this.viewport);
    renderer.render(this.quad,this.screen);
  }
  dispose(){

@@ -1,3 +1,4 @@
+import {CarMotion} from './vehicle/CarMotion';
 import {CameraOptics} from './camera/CameraOptics';
 import {HelmetMount} from './camera/HelmetMount';
 import {StartGantry} from './environment/StartGantry';
@@ -12,7 +13,7 @@ import {bindSuspensionLinks,fitDiffuserEdges} from './vehicle/SuspensionLinks';
 import {staticDrop,rootClearance,staticRake,pivotHeight} from '../simulation/vehicle/AeroPlatform';
 import {TyreSmoke} from './effects/TyreSmoke';
 import {SkidSparks} from './effects/SkidSparks';
-import {shiftRpm} from '../simulation/vehicle/Gearbox';
+import {energyWindow,shiftRpm} from '../simulation/vehicle/Gearbox';
 import {mirrorGlare} from './vehicle/MirrorGlare';
 import {tyreView} from './vehicle/TyreView';
 import {suspensionParameters,type Corner} from '../simulation/vehicle/Suspension';
@@ -41,7 +42,6 @@ export class Inspector {
    this.last=performance.now();
    this.onCruise(this.cruise.snapshot());
  }
- setTrackSigns(on:boolean){this.track.signs.visible=on;}
  private viewportWidth=1;private viewportHeight=1;private projectionMode='';
  private cockpitProjection(){
    const cockpit=this.mode==='helmet'||this.mode==='onboard';
@@ -91,7 +91,7 @@ export class Inspector {
    const now=performance.now();if(!sample&&now-this.lcdTime<50)return;this.lcdTime=now;
    const lap=this.cruise,recorded=sample?.telemetry;
    const delta=sample?recorded?.delta:lap.currentDelta;
-   const soc=sample?recorded?.energy:lap.energyEnabled?box.energy/5e6:1;
+   const soc=sample?recorded?.energy:lap.energyEnabled?box.energy/energyWindow:1;
    const electric=sample?recorded?.electricKw:box.electricKw;
    const aero=sample?recorded?.aeroZone:lap.aeroZone;
    const elapsed=sample?.t??(lap.flying?lap.elapsed:undefined);
@@ -167,6 +167,7 @@ export class Inspector {
  this.renderer=new T.WebGLRenderer({antialias:true,alpha:true});this.renderer.setClearColor('#FFFDF7',1);host.appendChild(this.renderer.domElement);
  this.daylight=new Daylight(this.renderer,this.scene);
  this.daylight.attach(this.track);this.gantry=new StartGantry(this.track,this.daylight.direction);
+ this.optics.motion.bindWorld(this.track.group);
  this.camera.position.set(7,4,9);this.controls=new OrbitControls(this.camera,this.renderer.domElement);this.controls.target.set(0,.5,0);this.controls.enableDamping=true;this.controls.minDistance=.5;this.controls.maxDistance=7000;this.controls.maxPolarAngle=Math.PI;this.controls.enablePan=true;this.controls.screenSpacePanning=true;
  this.controls.addEventListener('start',()=>{this.targetPos=undefined;this.targetLook=undefined;});
  this.resize=new ResizeObserver(()=>this.fit());this.resize.observe(host);this.fit();
@@ -355,6 +356,7 @@ export class Inspector {
  this.sparks.clear();this.tyreSmoke.clear();
    const next=new CircuitSession(data,this.session);
    this.daylight.attach(next.track);this.gantry=new StartGantry(next.track,this.daylight.direction);
+   this.optics.motion.bindWorld(next.track.group);
    this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.session=next;
    this.cruise.planWorker=new Worker(new URL('../simulation/driving/lap.worker.ts',import.meta.url),{type:'module'});
    this.track.group.scale.setScalar(this.displayScale);this.line.group.scale.setScalar(this.displayScale);
@@ -363,7 +365,15 @@ export class Inspector {
    this.gridWingPreview=false;this.rearLight.reset();this.lightTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());
  }
  fit(){const {width,height}=this.host.getBoundingClientRect();if(!width||!height)return;this.viewportWidth=width;this.viewportHeight=height;this.camera.aspect=width/height;this.cockpitProjection();this.camera.updateProjectionMatrix();this.daylight.resize(width,height);this.renderer.setSize(width,height);}
- placeCar(dt=0){if(!this.car)return;const p=this.cruise.pose();this.car.position.copy(p.position).multiplyScalar(this.displayScale);this.car.position.y+=rootClearance*this.displayScale;this.car.quaternion.copy(p.quaternion);this.car.scale.setScalar(this.displayScale);const suspension=this.cruise.dynamics.suspension;this.chassis.position.y=suspension.bodyHeight;this.chassis.rotation.set(suspension.bodyPitch,0,suspension.roll,'YXZ');}
+ private motion=new CarMotion();
+ placeCar(){
+   if(!this.car)return;
+   const p=this.motion.sample(this.cruise);
+   this.car.position.copy(p.position).multiplyScalar(this.displayScale);
+   this.car.position.y+=rootClearance*this.displayScale;
+   this.car.quaternion.copy(p.quaternion);this.car.scale.setScalar(this.displayScale);
+   this.chassis.position.y=p.height;this.chassis.rotation.set(p.pitch,0,p.roll,'YXZ');
+ }
  resetCamera(){
  // Discard the previous camera's orbit inertia before applying the shared entry pose.
  this.rotate=false;this.controls.autoRotate=false;
@@ -399,7 +409,7 @@ export class Inspector {
  if(v==='hero' && this.cruise.status==='idle')presets.hero[0]*=-1;
  this.targetPos=new T.Vector3().fromArray(presets[v]).multiplyScalar(s).applyQuaternion(q).add(carPos);this.targetLook=new T.Vector3(0,v==='bottom'?.15:.6,0).multiplyScalar(this.displayScale).applyQuaternion(q).add(carPos);
  }
- toggleCruise(){if(!this.car)return;this.gridWingPreview=false;this.cruise.toggle();this.onCruise(this.cruise.snapshot());}
+ toggleCruise(){if(!this.car)return;this.gridWingPreview=false;this.cruise.toggle();this.last=performance.now();this.onCruise(this.cruise.snapshot());}
  resetGrid(fromGrid=false){this.gantry.set(0,false);this.sparks.clear();this.tyreSmoke.clear();this.gridWingPreview=false;this.steering=0;this.wingTravel=0;this.cruise.reset(fromGrid);for(const w of Object.values(this.wheels)){w.angle=0;w.steer=0;w.spin.quaternion.identity();w.pivot.rotation.y=0;}this.rearLight.reset();this.lightTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());}
  setWire(v:boolean){this.wire=v;this.car?.traverse(o=>{if(o instanceof T.Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])if(m instanceof T.MeshStandardMaterial)m.wireframe=v;});}
  select(key:string|null){this.selected=key;this.onSelect(key);}
@@ -448,21 +458,27 @@ export class Inspector {
    this.tyreViews[key]?.contact((y-road)*up.y,up);
  }
  private observeContact=(pose:ReturnType<Cruise['pose']>,step:number)=>this.sparks.sample(this.cruise,pose,step);
- tick=()=>{
- if(this.destroyed)return;this.frame=requestAnimationFrame(this.tick);const now=performance.now(),dt=Math.min((now-this.last)/1000,.25);this.last=now;
- const oldPos=this.car?this.scratch.oldPos.copy(this.car.position):undefined,oldQ=this.car?this.scratch.oldQ.copy(this.car.quaternion):undefined;const ds=this.car?this.cruise.tick(dt,this.observeContact):0;this.placeCar(dt);
+ tick=(timestamp=performance.now())=>{
+ if(this.destroyed)return;
+ this.frame=requestAnimationFrame(this.tick);
+ // The animation timestamp tracks presentation, independent of how late
+ // this callback ran behind other main-thread work on the same frame.
+ const now=performance.now(),dt=T.MathUtils.clamp((timestamp-this.last)/1000,0,.25);
+ this.last=Math.max(timestamp,this.last);
+ const oldPos=this.car?this.scratch.oldPos.copy(this.car.position):undefined,oldQ=this.car?this.scratch.oldQ.copy(this.car.quaternion):undefined;const ds=this.car?this.cruise.tick(dt,this.observeContact,this.motion.capture):0;this.placeCar();
+ const frame=this.motion.frame;
  const warning=this.rearLightState,drive=this.cruise,gearbox=drive.gearbox;
  // A shared active-time clock also advances during the off-track recovery hold.
  if(drive.status==='running'||!drive.energyEnabled)this.lightTime+=dt;
  warning.time=this.lightTime;warning.running=drive.status==='running';warning.consumption=drive.energyEnabled;warning.pitLimited=drive.pitLimiterActive;
- warning.speed=drive.speed;warning.electricKw=gearbox.electricKw;warning.energyRatio=gearbox.energy/5e6;warning.deploymentAllowed=gearbox.deploymentAllowed;
+ warning.speed=drive.speed;warning.electricKw=gearbox.electricKw;warning.energyRatio=gearbox.energy/energyWindow;warning.deploymentAllowed=gearbox.deploymentAllowed;
  warning.flying=drive.flying;warning.brake=gearbox.brake;warning.throttle=gearbox.throttle;
  const tail=this.rearLight.update(warning),pulse=this.rearLight.frontIntensity;
  for(const lens of this.mirrorLampMaterials)lens.emissiveIntensity=pulse*1.6;
  for(const lens of this.rearLampMaterials)lens.emissiveIntensity=tail*1.6;
  this.tailPulse.value=tail*1.6;
  if(this.car)this.sparks.update(dt,this.cruise);
- if(this.car&&oldPos&&oldQ&&(ds>0||this.cruise.recovering)&&this.mode==='follow'){
+ if(this.car&&oldPos&&oldQ&&(ds>0||drive.status==='running')&&this.mode==='follow'){
  let rotation=this.scratch.rotation.copy(this.car.quaternion).multiply(this.scratch.inverse.copy(oldQ).invert());
  if(this.heroFollow){
    const previous=this.scratch.inverse.copy(this.followHeading??oldQ);
@@ -496,10 +512,10 @@ export class Inspector {
  else if(this.mode==='helmet' && this.car){
    const physics=this.cruise.dynamics;
    const speed=this.cruise.speed;
-   const ahead=this.cruise.curvature(this.cruise.distance+Math.max(8,speed*.45),8);
+   const ahead=this.cruise.curvature(this.cruise.distance+Math.max(8,speed*.45),T.MathUtils.clamp(speed*.32,8,23));
    const target=this.scratch.head.set(
      T.MathUtils.clamp(-physics.acceleration*.0018,-.07,.10),
-     T.MathUtils.clamp(ahead*Math.max(12,speed*.30)+physics.steer*.12,-.32,.32),
+     T.MathUtils.clamp(ahead*Math.max(12,speed*.30)+frame.steer*.12,-.32,.32),
      T.MathUtils.clamp(-physics.ay*.0009,-.055,.055));
    this.head.lerp(target,1-Math.exp(-dt/ .16));
    const vibration=T.MathUtils.clamp(physics.suspension.heaveRate*.002,-.003,.003)+physics.flatSpotVibration;
@@ -519,12 +535,12 @@ export class Inspector {
  const moving=this.cruise.status!=='idle';
 
  for(const [key,w] of Object.entries(this.wheels)){
- const target=key.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,moving?this.cruise.dynamics.steer:this.steering):0;
+ const target=key.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,moving?frame.steer:this.steering):0;
  const delta=(target-w.steer)*(1-Math.exp(-dt/.12));if(moving)w.steer=target;else w.steer+=T.MathUtils.clamp(delta,-dt*.95,dt*.95);
  const tyre=this.cruise.dynamics.tyres[key as Corner];
  this.tyreViews[key as Corner]?.update(tyre);
- w.angle=tyre.angle;w.spin.quaternion.setFromAxisAngle(w.axis,w.angle);
- this.placeWheel(key as Corner,this.cruise.dynamics.suspension.hub[key as Corner],w.steer);
+ w.angle=frame.spin[key as Corner];w.spin.quaternion.setFromAxisAngle(w.axis,w.angle);
+ this.placeWheel(key as Corner,this.motion.frame.hubs[key as Corner],w.steer);
  }
  this.updateLinks?.();
  if(this.car)this.tyreSmoke.update(dt,this.cruise,this.wheels,this.car,this.displayScale);
@@ -560,7 +576,7 @@ export class Inspector {
    const beta=Math.atan2(dynamics.vy,Math.max(1,speed));
    // Stationary inspection uses a tunnel inlet only; leave wheels and vehicle forces at rest.
    const inlet=!moving && speed===0?previewWind:speed;
-   const steer=moving?dynamics.steer:(this.wheels.FL.steer+this.wheels.FR.steer)*.5;
+   const steer=moving?frame.steer:(this.wheels.FL.steer+this.wheels.FR.steer)*.5;
    this.chassis.updateMatrix();
    this.flow.uniforms.toChassis.value.copy(this.chassis.matrix).invert();
    ['FL','FR','RL','RR'].forEach((key,i)=>{
@@ -585,7 +601,7 @@ export class Inspector {
    const canvas=this.renderer.domElement;
    canvas.dataset.frameMs=(metrics.elapsed*1000/metrics.frames).toFixed(2);
    canvas.dataset.mainMs=(metrics.cpu/metrics.frames).toFixed(2);
-   canvas.dataset.pixelRatio=String(this.renderer.getPixelRatio());
+   canvas.dataset.pixelRatio=String(this.renderer.getPixelRatio()*this.daylight.sceneScale);
    canvas.dataset.drawCalls=String(drawCalls);
    canvas.dataset.flowFirstFrameMs=String(this.flow?.stats.firstFrameMs??-1);
    canvas.dataset.flowSolveMs=(this.flow?.stats.solveMs??0).toFixed(2);
@@ -595,9 +611,14 @@ export class Inspector {
 
  };
  private renderView(){
+   const drive=this.cruise;
+   this.optics.motion.update(this.camera,this.mode,this.motion.frame.time,
+     drive.status==='running'&&!drive.recovering?drive.speed:0);
+   this.optics.beginFrame(this.renderer,this.daylight.sceneScale);
    this.renderer.render(this.scene,this.camera);
    const calls=this.renderer.info.render.calls;
    this.optics.render(this.renderer,this.camera,this.daylight.direction,this.mode);
+   this.optics.motion.enabled.value=false;
    return calls+this.renderer.info.render.calls;
  }
  private replayCamera=new T.PerspectiveCamera(76,2,.05,15000);
@@ -621,7 +642,7 @@ export class Inspector {
    this.cameraHousing?.setVisible(false);renderer.setViewport(0,0,w/ratio,h/ratio);renderer.render(this.scene,this.replayCamera);
    canvas.getContext('2d')?.drawImage(source,0,source.height-h,w,h,0,0,canvas.width,canvas.height);
    renderer.setViewport(viewport);car.position.copy(pos);car.quaternion.copy(q);this.chassis.rotation.copy(roll);this.chassis.position.y=height;
-   for(const [key,w] of Object.entries(this.wheels))this.placeWheel(key as Corner,this.cruise.dynamics.suspension.hub[key as Corner],w.steer);
+   for(const [key,w] of Object.entries(this.wheels))this.placeWheel(key as Corner,this.motion.frame.hubs[key as Corner],w.steer);
    this.updateLinks?.();
    if(this.steeringWheel)this.steeringWheel.rotation.z=rack;
    this.lcdTime=0;this.updateWheelLCD();this.cameraHousing?.setVisible(this.mode!=='onboard');this.renderView();

@@ -12,5 +12,5 @@ self.onmessage=async ({data}:{data:{generation:number,request:PlanRequest}})=>{
     planner=new Cruise(track,new RacingLine(track,false));
   }
   const plan=planner.planLap(data.request);
-  self.postMessage({generation:data.generation,plan});
+  self.postMessage({generation:data.generation,plan},{transfer:plan.display?[plan.display.buffer]:[]});
 };

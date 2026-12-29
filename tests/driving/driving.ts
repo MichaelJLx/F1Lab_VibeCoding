@@ -11,7 +11,7 @@ import {RacingLine} from '../../src/simulation/driving/RacingLine';
 import {Gearbox} from '../../src/simulation/vehicle/Gearbox';
 const stored=new Map<string,string>();
 Object.assign(globalThis,{localStorage:{getItem:(key:string)=>stored.get(key)??null,setItem:(key:string,value:string)=>stored.set(key,value)},
- document:{createElement:()=>({getContext:()=>({fillRect(){},fillText(){}})})}});
+ document:{createElement:()=>({getContext:()=>({fillRect(){},fillText(){},beginPath(){},arc(){},stroke(){},strokeRect(){}})})}});
 const track=new CircuitTrack(circuit);
 function driver(){stored.clear();const car=new Cruise(track,new RacingLine(track));car.lapCount=3;car.lap=2;return car;}
 
@@ -98,7 +98,26 @@ function runningAt(car:Cruise,s:number,speed=40){
  car.setPath(Array(19).fill(0));car.buildSpeedPlan();
 }
 
-test('out-lap, in-lap and invalid laps cannot deploy ERS or open wings, including unlimited battery',()=>{
+test('Spa opens at the final SLM board before the first timed lap and holds through the line without early ERS',()=>{
+ const car=driver(),zone=track.profile.zones.find(z=>z.start>z.end)!;
+ car.lap=1;
+ runningAt(car,zone.start-12,53);
+ let opened=false;
+ for(let i=0;i<1200 && car.lap===1;i++){
+   const previous=car.s;
+   car.tick(1/240);
+   if(previous<zone.start)assert.equal(car.wingTravel,0);
+   else{
+     if(!opened)assert.ok(previous-zone.start<.4);
+     assert.equal(car.aeroZone,1);
+     opened=true;
+   }
+   assert.ok(car.gearbox.electricKw<=0);
+ }
+ assert.ok(opened && car.lap===2 && car.wingTravel===1);
+});
+
+test('Kemmel activation stays locked on out, in and invalid laps, including unlimited battery',()=>{
  for(const consumption of [false,true])for(const phase of ['out','in','invalid','flying']){
    const car=driver();car.energyEnabled=consumption;
    car.lap=phase==='out'?1:phase==='in'?5:2;car.invalidLap=phase==='invalid';
@@ -175,6 +194,23 @@ test('inside tyres on asphalt or kerb do not trigger recovery',()=>{
  car.dynamics.offset+=3;assert.equal(internal.outsideRoad(car.pose()),true);
 });
 
+test('Spa distinguishes a legal straddle, a supported track-limit breach and a full excursion',()=>{
+ const car=driver(),internal=car as any;
+ for(const [s,side] of [[230,-1],[2195,1]]){
+   const pose=(d:number)=>track.pose(s,side*(track.width(s,side)+d));
+   assert.ok(track.curbWidth(s,side)>.8);
+   assert.equal(internal.outsideRoad(pose(.25),true),false);
+   assert.equal(internal.outsideRoad(pose(1.13),true),true);
+   assert.equal(internal.outsideRoad(pose(1.13)),false);
+   assert.equal(internal.outsideRoad(pose(2.2)),true);
+ }
+ runningAt(car,2195);
+ car.pose=()=>track.pose(2195,track.width(2195,1)+1.13);
+ car.tick(1/240);
+ assert.ok(car.invalidLap && !car.recovering);
+ assert.equal(car.history.length,0);
+});
+
 test('a pit-area recovery stays on the main road without snapping back across the divider',()=>{
  const car=driver();car.lap=1;runningAt(car,100);car.dynamics.offset=40;car.tick(1/60);
  assert.ok(car.recovering);
@@ -204,4 +240,71 @@ test('skid sampling cannot change the driver, four suspension corners, ERS or ty
  assert.deepEqual(a.dynamics.suspension,b.dynamics.suspension);
  assert.deepEqual(a.dynamics.tyres,b.dynamics.tyres);
  assert.equal(a.distance,b.distance);
+});
+
+test('out, flying and in laps adopt prepared plans without resampling the road on the line',()=>{
+ const car=driver(),planner=new Cruise(track,new RacingLine(track,false));
+ // Only step across the seam. Skip the search, retain the planner, message
+ // copy, surface sampling and live timer used during a real handoff.
+ car.lapCount=2;
+ planner.nextPath=()=>planner.setPath((planner as any).weights);
+ (planner as any).compareCorners=()=>{};
+ const internal=car as any;
+ let message:any;
+ car.planWorker={postMessage(m:unknown){message=structuredClone(m);},terminate(){}} as unknown as Worker;
+ car.setPath=()=>assert.fail('rebuilt path at the line');
+ car.buildSpeedPlan=()=>assert.fail('rebuilt unchanged speed plan at the line');
+ (car.line as any).samplePositions=()=>assert.fail('sampled display mesh on the main thread');
+ try{
+   for(const lap of [1,2,3]){
+     car.lap=lap;car.status='running';car.distance=track.length-.05;
+     car.elapsed=lap===1?0:90;car.splits=lap===1?[]:[30,60];
+     car.speed=40;internal.accumulator=0;
+     car.dynamics.reset();
+     for(const tyre of Object.values(car.dynamics.tyres))tyre.omega=car.speed/tyre.radius;
+     internal.stageNextLap();
+     const plan=planner.planLap(message.request);
+     assert.ok(plan.display);
+     car.planWorker.onmessage!({data:{generation:message.generation,plan:structuredClone(plan)}} as MessageEvent);
+     car.tick(1/60);
+     assert.equal(car.lap,lap+1);
+     assert.equal(car.history.length,lap-1);
+     assert.ok(car.distance>=0 && car.distance<1 && car.elapsed<.02);
+     assert.deepEqual(car.line.mesh.geometry.getAttribute('position').array,plan.display);
+     assert.deepEqual(car.speedPlan,plan.speed);
+   }
+ }finally{car.dispose();car.line.dispose();planner.dispose();planner.line.dispose();}
+});
+
+test('refreshing tyre wear on prepared curvature matches a full plan',()=>{
+ const car=driver();
+ try{
+   car.wearEnabled=true;
+   car.buildSpeedPlan();
+   car.dynamics.tyres.FL.degradation=.3;
+   car.buildSpeedPlan(true);
+   const refreshed=car.speedPlan.slice();
+   car.buildSpeedPlan();
+   assert.deepEqual(car.speedPlan,refreshed);
+ }finally{car.dispose();car.line.dispose();}
+});
+
+test('attack, steady and cruise control use distinct demands on the same Kemmel straight',()=>{
+ const run=(limit:number,pace:number,speed:number)=>{
+   const car=driver();car.limitKmh=limit;car.pace=pace;car.energyEnabled=true;
+   runningAt(car,1300,speed);
+   let peak=0;
+   for(let i=0;i<180;i++){
+     car.tick(1/60);peak=Math.max(peak,car.gearbox.electricKw);
+   }
+   return {peak,speed:car.speed*3.6,energy:car.gearbox.energy};
+ };
+ const attack=run(Infinity,1,60),steady=run(Infinity,.94,60);
+ assert.ok(attack.speed>steady.speed && attack.peak>steady.peak && steady.peak>0);
+ assert.ok(steady.energy>attack.energy);
+ for(const limit of [60,120]){
+   const cruise=run(limit,1,limit/3.6-4);
+   assert.ok(Math.abs(cruise.speed-limit)<.3);
+   assert.equal(cruise.peak,0);
+ }
 });

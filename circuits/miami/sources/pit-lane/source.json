@@ -33,6 +33,13 @@
       "derivedFrom": "../layout/fia-2026-circuit-map.pdf",
       "kind": "FIA pit diagram text and posted speed sign",
       "sha256": "bcc882e984a297fee3b10f4347f68d3182ebb8abe6ef059241302c78edf4563b"
+    },
+    {
+      "file": "pit-profile.json",
+      "year": 2026,
+      "url": "https://lulop.com/en_EN/post/show/348846/2026-miami-grand-prix-preview.html",
+      "sha256": "3ba9448984c1c1550b79103b27dcdf74e017399c83a7aa4ce46c0b891eb4a1c3",
+      "kind": "Derived pit layout controls. See pit-profile.json for drawing year and length basis."
     }
   ]
 }

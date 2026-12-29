@@ -41,40 +41,72 @@ export function bindSuspensionLinks(chassis:T.Group,wheels:Record<string,Hub>){
    }
    const {pos,normal}=attributes;
    const vertices=link.ranges.flatMap(([a,b])=>Array.from({length:b-a+1},(_,i)=>a+i));
-   const rest=vertices.map(i=>new T.Vector3().fromBufferAttribute(pos,i)),normals=vertices.map(i=>new T.Vector3().fromBufferAttribute(normal,i));
+   const rest=vertices.map(i=>new T.Vector3().fromBufferAttribute(pos,i));
    const span=Math.max(.001,link.outer-link.inner),inner=rest.filter(v=>Math.abs(v.x)<link.inner+span*.12),outer=rest.filter(v=>Math.abs(v.x)>link.outer-span*.10);
    const mean=(points:T.Vector3[])=>{const result=new T.Vector3();for(const p of points)result.add(p);return result.divideScalar(Math.max(1,points.length));};
    const end=mean(outer),middle=mean(inner);
    const zs=inner.map(v=>v.z),fork=zs.length>0 && Math.max(...zs)-Math.min(...zs)>.16;
    const anchors=fork?[mean(inner.filter(v=>v.z<=middle.z)),mean(inner.filter(v=>v.z>middle.z))]:[middle];
-   const bones=anchors.map(anchor=>({anchor,direction:end.clone().sub(anchor).normalize(),length:end.distanceTo(anchor),rotation:new T.Quaternion(),stretch:1}));
-   const branches=rest.map(v=>anchors.length===1?0:Math.abs(v.z-anchors[0].z)<Math.abs(v.z-anchors[1].z)?0:1);
-   const weights=rest.map(v=>T.MathUtils.clamp((Math.abs(v.x)-link.inner)/span,0,1));
-   return {mesh,pos,normal,vertices,rest,normals,weights,branches,bones,end,upright:link.upright,ranges:link.ranges,last:new T.Matrix4().multiplyScalar(0),wheel:wheels[link.corner]};
+   const bones=anchors.map(anchor=>({
+     anchor,direction:end.clone().sub(anchor).normalize(),length:Math.max(.001,end.distanceTo(anchor)),
+     transform:new T.Matrix4(),normal:new T.Matrix3()
+   }));
+   // Pack the immutable coordinates and socket blends once. Each vertex
+   // needs just one affine transform, plus the hub blend at the outer joint.
+   const data=new Float32Array(vertices.length*9);
+   rest.forEach((v,i)=>{
+     const w=T.MathUtils.clamp((Math.abs(v.x)-link.inner)/span,0,1);
+     const j=i*9;
+     v.toArray(data,j);
+     data[j+3]=normal.getX(vertices[i]);data[j+4]=normal.getY(vertices[i]);data[j+5]=normal.getZ(vertices[i]);
+     data[j+6]=fork && Math.abs(v.z-anchors[1].z)<Math.abs(v.z-anchors[0].z)?1:0;
+     data[j+7]=T.MathUtils.smoothstep(w,0,.14);
+     data[j+8]=T.MathUtils.smoothstep(w,.82,1);
+   });
+   return {mesh,pos,normal,vertices,data,bones,end,upright:link.upright,ranges:link.ranges,last:new T.Matrix4().multiplyScalar(0),wheel:wheels[link.corner]};
  });
- const matrix=new T.Matrix4(),offset=new T.Matrix4(),v=new T.Vector3(),n=new T.Vector3(),end=new T.Vector3(),direction=new T.Vector3(),attached=new T.Vector3();
- const rotation=new T.Matrix3();
+ const matrix=new T.Matrix4(),offset=new T.Matrix4(),rotation=new T.Matrix3();
+ const end=new T.Vector3(),direction=new T.Vector3(),origin=new T.Vector3();
+ const turn=new T.Quaternion(),stretch=new T.Matrix4();
  return ()=>{
    for(const link of links){
-     const {mesh,pos,normal,vertices,rest,normals,weights,wheel,ranges,last,bones}=link;
+     const {mesh,pos,normal,vertices,data,wheel,ranges,last,bones}=link;
      mesh.updateWorldMatrix(true,false);wheel.pivot.updateWorldMatrix(true,false);
      offset.makeTranslation(-wheel.base.x,-wheel.base.y,-wheel.base.z);
      matrix.copy(mesh.matrixWorld).invert().multiply(wheel.pivot.matrixWorld).multiply(offset);
      if(matrix.elements.every((value,i)=>Math.abs(value-last.elements[i])<1e-6))continue;
-     last.copy(matrix);rotation.getNormalMatrix(matrix);end.copy(link.end).applyMatrix4(matrix);
-     for(const bone of bones){direction.copy(end).sub(bone.anchor);bone.stretch=direction.length()/Math.max(.001,bone.length);bone.rotation.setFromUnitVectors(bone.direction,direction.normalize());}
-     for(let i=0;i<vertices.length;i++){
-       attached.copy(rest[i]).applyMatrix4(matrix);
-       if(link.upright){v.copy(attached);n.copy(normals[i]).applyMatrix3(rotation).normalize();}
-       else{
-         const bone=bones[link.branches[i]],w=weights[i];
-         v.copy(rest[i]).sub(bone.anchor);const axial=v.dot(bone.direction);
-         v.addScaledVector(bone.direction,axial*(bone.stretch-1)).applyQuaternion(bone.rotation).add(bone.anchor);
-         // Leave chassis sockets fixed and blend the hub socket into its exact transform.
-         v.lerp(rest[i],1-T.MathUtils.smoothstep(w,0,.14));v.lerp(attached,T.MathUtils.smoothstep(w,.82,1));
-         n.copy(normals[i]);n.addScaledVector(bone.direction,n.dot(bone.direction)*(1/Math.max(.01,bone.stretch)-1)).applyQuaternion(bone.rotation).normalize();
+     last.copy(matrix);
+     if(link.upright)rotation.getNormalMatrix(matrix);
+     else{
+       end.copy(link.end).applyMatrix4(matrix);
+       for(const bone of bones){
+         // R * (I + (stretch - 1) d dᵀ) about the inboard socket.
+         const {anchor,transform}=bone,{x,y,z}=bone.direction;
+         direction.subVectors(end,anchor);
+         const k=direction.length()/bone.length-1;
+         turn.setFromUnitVectors(bone.direction,direction.normalize());
+         stretch.set(1+k*x*x,k*x*y,k*x*z,0,k*y*x,1+k*y*y,k*y*z,0,k*z*x,k*z*y,1+k*z*z,0,0,0,0,1);
+         transform.makeRotationFromQuaternion(turn).multiply(stretch);
+         transform.setPosition(origin.copy(anchor).applyMatrix4(transform).negate().add(anchor));
+         bone.normal.getNormalMatrix(transform);
        }
-       pos.setXYZ(vertices[i],v.x,v.y,v.z);normal.setXYZ(vertices[i],n.x,n.y,n.z);
+     }
+     const hub=matrix.elements,positions=pos.array,normals=normal.array;
+     for(let i=0,j=0;i<vertices.length;i++,j+=9){
+       const at=vertices[i]*3,bone=bones[data[j+6]];
+       const x=data[j],y=data[j+1],z=data[j+2];
+       const m=link.upright?hub:bone.transform.elements;
+       const arm=link.upright?1:data[j+7],joint=link.upright?0:data[j+8];
+       for(let r=0;r<3;r++){
+         const transformed=m[r]*x+m[r+4]*y+m[r+8]*z+m[r+12];
+         const v=data[j+r]*(1-arm)+arm*transformed;
+         positions[at+r]=joint===0?v:v+(hub[r]*x+hub[r+4]*y+hub[r+8]*z+hub[r+12]-v)*joint;
+       }
+       const n=link.upright?rotation.elements:bone.normal.elements;
+       const a=data[j+3],b=data[j+4],c=data[j+5];
+       const nx=n[0]*a+n[3]*b+n[6]*c,ny=n[1]*a+n[4]*b+n[7]*c,nz=n[2]*a+n[5]*b+n[8]*c;
+       const length=Math.sqrt(nx*nx+ny*ny+nz*nz)||1;
+       normals[at]=nx/length;normals[at+1]=ny/length;normals[at+2]=nz/length;
      }
      for(const [start,end] of ranges){pos.addUpdateRange(start*3,(end-start+1)*3);normal.addUpdateRange(start*3,(end-start+1)*3);}
      pos.needsUpdate=true;normal.needsUpdate=true;

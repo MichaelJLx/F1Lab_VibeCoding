@@ -136,7 +136,7 @@ export class SkidSparks {
      if(spark.life<=0)continue;
      const {v,p}=spark;
      v.y-=9.81*dt;p.addScaledVector(v,dt);
-     const hit=track.surface?.query(p);
+     const hit=track.surface?.contact(p);
      const road=track.surface?hit?.height:track.getSurfaceHeightAt(p);
      if(road!==undefined && p.y<road+.002){
        p.y=road+.002;

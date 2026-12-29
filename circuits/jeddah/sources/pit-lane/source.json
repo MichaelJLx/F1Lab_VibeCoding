@@ -33,6 +33,13 @@
       "derivedFrom": "../layout/fia-2025-circuit-map.pdf",
       "kind": "FIA pit diagram text and posted speed sign",
       "sha256": "f61e2f5798ba21e907c6258f52d22aa2b114d40d8919607bec0b048f081cf0ec"
+    },
+    {
+      "file": "pit-profile.json",
+      "year": 2025,
+      "url": "https://tracinginsights.com/blog/365556/all-you-need-to-know-about-the-2025-saudi-arabian-grand-prix/",
+      "sha256": "f1791de624c3008982d69132774c5a4472a687f5d4c5a1442bec6d2640165b2b",
+      "kind": "Derived pit layout controls. See pit-profile.json for drawing year and length basis."
     }
   ]
 }

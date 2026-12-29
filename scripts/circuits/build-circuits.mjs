@@ -3,7 +3,7 @@ import {resolve} from 'node:path';
 import {build} from 'esbuild';
 
 const result = await build({entryPoints: ['src/tracks/CircuitSchema.ts'], bundle: true, platform: 'node', format: 'esm', write: false});
-const {validateCircuit} = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
+const {validateCircuit, outlineNodes} = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
 const folder = resolve('circuits');
 const check = process.argv.includes('--check');
 const order = JSON.parse(await readFile('circuits/catalog.json', 'utf8'));
@@ -34,7 +34,7 @@ for (const [index, row] of order.entries()) {
   const xs = data.nodes.map(node => node.x), zs = data.nodes.map(node => -node.z);
   const minX = Math.min(...xs), maxX = Math.max(...xs), minZ = Math.min(...zs), maxZ = Math.max(...zs);
   const scale = Math.min(208 / (maxX - minX), 108 / (maxZ - minZ));
-  const path = data.nodes.filter((_, j) => j % 3 === 0).map((node, j) =>
+  const path = outlineNodes(data.nodes).map((node, j) =>
     (j ? 'L' : 'M') + (120 + (node.x - (minX + maxX) / 2) * scale).toFixed(1) + ',' + (66 + (-node.z - (minZ + maxZ) / 2) * scale).toFixed(1)
   ).join(' ') + ' Z';
   catalog.push({id: data.id, file: row.directory + '/circuit.json', region: data.display.region, name: data.display.name,

@@ -65,7 +65,7 @@ export function createFlowSolver(parts:FlowPart[],sizes:number[][],clearance?:Fl
    const incident=Math.tan(T.MathUtils.clamp(beta,-.22,.22));
    let axialRatio=1,mixing=0;
    // Wake deficit from drag momentum, using an expanding Gaussian pair.
-   const dragArea=speed>.01?aero.drag/(.5*1.225*speed*speed):0;
+   const dragArea=speed>.01?aero.dragArea:0;
    // Bernoulli edge speed derived from tunnel pressure taps; resample once per field update.
    for(let i=0;i<65;i++)edge[i]=Math.sqrt(Math.max(.015,1-wingCp(i/64,true,opening)));
    function wingSpeed(chord:number,height:number){

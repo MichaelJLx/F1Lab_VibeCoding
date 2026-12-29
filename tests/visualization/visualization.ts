@@ -4,7 +4,7 @@ import * as T from 'three';
 import {pressureMap} from '../../src/scene/pressure/PressureMap';
 import {flowBoundary} from '../../src/scene/airflow/FlowBoundary';
 import {createFlowSolver} from '../../src/scene/airflow/FlowSolver';
-import {Gearbox} from '../../src/simulation/vehicle/Gearbox';
+import {energyWindow,Gearbox} from '../../src/simulation/vehicle/Gearbox';
 import {LateralDynamics} from '../../src/simulation/vehicle/LateralDynamics';
 import {steps,seeds,ribbonVertices} from '../../src/scene/airflow/FlowLayout';
 import {CircuitTrack} from '../../src/tracks/CircuitTrack';
@@ -95,12 +95,12 @@ test('ERS accounts rear-wheel recovery and caps battery acceptance without free 
  box.account(70,20000,.1,20000);assert.ok(box.energy<2e6);assert.ok(box.electricKw>0);
  const deployed=box.energy;box.account(70,-12000,.1,-5000);assert.ok(box.energy>deployed);assert.ok(box.electricKw<0);
  box.throttle=1;const accelerating=box.energy;box.account(70,-1000,.1,-500);assert.equal(box.energy,accelerating);assert.equal(box.electricKw,0);box.throttle=0;
- box.energy=5e6;box.account(70,-12000,.1,-5000);assert.equal(box.energy,5e6);assert.equal(box.electricKw,0);
+ box.energy=energyWindow;box.account(70,-12000,.1,-5000);assert.equal(box.energy,energyWindow);assert.equal(box.electricKw,0);
  box.energy=2e6;box.account(70,0,.1,0);assert.equal(box.energy,2e6);
  const dynamics=new LateralDynamics();const force=box.coastRecoveryForce(40);assert.ok(force>0);
  let speed=40;for(let i=0;i<100;i++){speed=dynamics.longitudinalStep(.005,speed,0,0,0,0,force);box.account(speed,dynamics.longitudinalForce,.005,dynamics.wheelFx.RL+dynamics.wheelFx.RR);}
  assert.ok(speed<40);assert.ok(box.energy>2e6);assert.ok(dynamics.wheelFx.RL+dynamics.wheelFx.RR<0);
- box.consumption=false;box.account(70,-12000,.1,-5000);assert.equal(box.energy,5e6);assert.equal(box.electricKw,0);assert.equal(box.coastRecoveryForce(40),0);
+ box.consumption=false;box.account(70,-12000,.1,-5000);assert.equal(box.energy,energyWindow);assert.equal(box.electricKw,0);assert.equal(box.coastRecoveryForce(40),0);
 });
 
 test('contact-patch streamlines remain outside steered tyres with continuous downstream tangents',()=>{

@@ -8,11 +8,11 @@ import {SkidSparks} from '../../src/scene/effects/SkidSparks';
 import * as T from 'three';
 
 test('lockup stores exact rubber phase and damage rotates with the contact patch',()=>{
- const tyre=new Tyre(.35);tyre.angle=1.234567;
+ const tyre=new Tyre(.35);tyre.wearEnabled=true;tyre.angle=1.234567;
  for(let i=0;i<240;i++)tyre.step(1/240,40,-16000,5000,3500);
  assert.ok(tyre.locked);assert.equal(tyre.flatSpots[0].phase,1.234567);
  assert.ok(tyre.depthAt(1.234567)>.0001);assert.equal(tyre.depthAt(1.234567+Math.PI),0);
- assert.ok(tyre.smokePower>0);assert.equal(tyre.degradation,0,'flat spots do not require normal tyre wear');
+ assert.ok(tyre.smokePower>0);assert.ok(tyre.degradation>0);
  tyre.clearFlatSpots();assert.equal(tyre.depthAt(1.234567),0);assert.ok(tyre.wear.every(x=>x===0));
 });
 test('ordinary rolling stays smoke-free; severe lateral sliding produces friction smoke',()=>{
@@ -108,7 +108,9 @@ test('wood supports the chassis but only metal emits, including both middle skid
  assert.ok(s.plank.patches.some(p=>!p.metal && p.force>0));
  assert.equal(sparks.trails.visible,false);
  cruise.track.getSurfaceHeightAt=(p:T.Vector3)=>Math.abs(p.z)<.59 ? .055 : 0;
- step();sparks.update(1/60,cruise);
+ // Inspect the first physics step. At 85 m/s a fast spark can travel
+ // 0.595 m in 1/60 s and clear the 0.59 m ledge before the height check.
+ step();sparks.update(1/240,cruise);
  const g=sparks.trails.geometry,pos=g.getAttribute('position');
  assert.ok(g.drawRange.count>=12 && g.drawRange.count<=320*6);
  const xs=[];

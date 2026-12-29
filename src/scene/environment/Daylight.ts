@@ -1,5 +1,6 @@
 import * as T from 'three';
 import type {CircuitTrack} from '../../tracks/CircuitTrack';
+import {FrameBudget} from '../FrameBudget';
 import {Scenery} from './Scenery';
 
 // One sky for the background and the low-frequency reflections on paint and glass.
@@ -51,10 +52,7 @@ export class Daylight{
  private seconds=0;
  private previous=new T.Matrix4();
  private dirty=true;
- private quality=1;
- private averageFrameTime=0;
- private slow=0;
- private fast=0;
+ private budget=new FrameBudget();
  private deviceRatio=1;
  constructor(private renderer:T.WebGLRenderer,scene:T.Scene){
    const {sun}=this;
@@ -97,17 +95,17 @@ export class Daylight{
  }
  resize(width:number,height:number){
    this.deviceRatio=Math.max(1,Math.min(devicePixelRatio,2,Math.sqrt(3500000/(width*height))));
-   this.renderer.setPixelRatio(Math.max(.85,this.deviceRatio*this.quality));
+   this.renderer.setPixelRatio(this.deviceRatio);
  }
  update(camera:T.PerspectiveCamera,car:T.Group|undefined,dt:number,running:boolean,hide:boolean,wing:number,flowVisible=false){
    const distance=car?camera.position.distanceTo(car.position):0;
    const outside=!!this.landscape && !hide;
    this.sky.sky.visible=outside;
    // Keep the same shader variant on inspection and circuit changes.
-   this.haze.density=outside ? .00076/(1+Math.max(0,camera.position.y-110)*.006) : 0;
+   this.haze.density=outside ? .00116/(1+Math.max(0,camera.position.y-110)*.006) : 0;
    this.skyLight.groundColor.setHex(hide?0xe5e3dc:0x928677);
    this.skyLight.intensity=hide?2.3:1.04;
-   this.landscape?.update(camera, outside);
+   this.landscape?.update(outside);
    if(!car)return;
    // Drift through the afternoon in simulation time, never rotate the sun with the car.
    if(running){
@@ -128,24 +126,10 @@ export class Daylight{
      this.renderer.shadowMap.needsUpdate=true;
      this.previous.copy(car.matrix);this.lastWing=wing;this.dirty=false;
    }
-   // Hysteresis avoids reallocating the drawing buffer on isolated long frames.
-   if(dt<=0 || dt>.10)return;
-   // Alternating one- and two-refresh frames can cancel in the slow counter
-   // when forest tiles or transparent smoke fill the screen. Use the same
-   // average for both, without reducing the minimum for scenery alone.
-   const monitor=flowVisible || (outside && this.deviceRatio>1);
-   this.averageFrameTime=monitor?T.MathUtils.damp(this.averageFrameTime,dt,6,dt):0;
-   const overloaded=this.averageFrameTime>.0205;
-   this.slow=dt>.027||overloaded?this.slow+1:Math.max(0,this.slow-1);
-   this.fast=dt<.019?this.fast+1:monitor?Math.max(0,this.fast-10):0;
    const minimum=flowVisible && this.deviceRatio>=1.75 ? .625 : .7;
-   const reduce=this.slow>48 && this.quality>minimum;
-   if(reduce || this.quality<minimum || (this.fast>300 && this.quality<1)){
-     this.quality=this.quality<minimum ? minimum : T.MathUtils.clamp(this.quality+(reduce?-.15:.15),minimum,1);
-     this.averageFrameTime=this.slow=this.fast=0;
-     this.renderer.setPixelRatio(Math.max(.85,this.deviceRatio*this.quality));
-   }
+   this.budget.update(dt,running,minimum);
  }
+ get sceneScale(){return Math.max(.85/this.deviceRatio,this.budget.quality);}
  private lastWing=-1;
  dispose(){
    this.landscape?.dispose();this.sun.shadow.dispose();this.sky.noise.dispose();this.env.dispose();

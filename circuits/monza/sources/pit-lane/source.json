@@ -41,6 +41,13 @@
       "derivedFrom": "../layout/fia-2026-circuit-map.pdf",
       "kind": "FIA pit diagram text and posted speed sign",
       "sha256": "897a7e730f1edc1db9e5127ab9c7a0227b9491531e93194fadbc2c5066bf3606"
+    },
+    {
+      "file": "pit-profile.json",
+      "year": 2026,
+      "url": "https://media.mercedes-benz.com/en/article/f9bdef9d-03bf-4182-a643-a16e03b52f8d",
+      "sha256": "421d952dd1a3dca73ea8e92b185a5653d61aabadd765345781d1ba16a4d82cca",
+      "kind": "Derived pit layout controls. See pit-profile.json for drawing year and length basis."
     }
   ]
 }

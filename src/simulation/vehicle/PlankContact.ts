@@ -33,7 +33,7 @@ export class PlankContact {
      const localHeight=v.y+pivotHeight-staticDrop+heave+rootClearance;
      v.y=localHeight-rootClearance;
      v.applyQuaternion(quaternion).add(position);v.y+=rootClearance;
-     const hit=track.surface?.query(v);
+     const hit=track.surface?.contact(v);
      const height=track.surface?hit?.height:track.getSurfaceHeightAt(v);
      p.active=height!==undefined;
      if(height===undefined){p.road=p.slip=0;continue;}

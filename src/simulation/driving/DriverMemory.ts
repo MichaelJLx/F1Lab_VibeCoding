@@ -1,7 +1,19 @@
-import type {GroupMemory} from './LapLearning';
-// Learning is specific to the path/controller revision; retain lap history only
-// when older unconfirmed incidents or discontinuous routes were used.
-const revision=4;
+import type {GroupMemory,Strategy} from './LapLearning';
+// Old braking/traction limits were learned without rolling resistance
+// and the speed-dependent motor limit. Keep past laps for comparison.
+const physicsRevision=1;
+// Spa stores kerb allowances where other venues use line weights.
+const revisionFor=(key:string)=>key==='f1lab.spa.driver.v1'||key.startsWith('f1lab.spa.driver.v1.')?5:4;
+function validStrategy(s:Strategy){
+ return s && [s.entry,s.apex,s.exitOffset,s.cut,s.late,s.pickup,s.apexGain].every(Number.isFinite);
+}
+function validGroup(r:GroupMemory){
+ const other=r?.alternate;
+ return r && Number.isFinite(r.step) && r.step>=.025 && r.step<=1 &&
+   (!r.best || validStrategy(r.best)) && (!r.avoid || validStrategy(r.avoid)) &&
+   (!other || (validStrategy(other.best) && Number.isFinite(other.time) && Number.isFinite(other.entrySpeed))) &&
+   (!r.weights || (Array.isArray(r.weights) && r.weights.every(v=>Number.isFinite(v)&&v>=0&&v<=1)));
+}
 export type SlideMark={station:number,speed:number,safeSpeed:number,cleanPasses?:number};
 export type CornerRecord={lastError?:string,trace?:{entry:number,minimum:number,brakeRelease:number,turnIn:number,pickup:number,full:number},time:number,line:number,pickup:number,caution:number};
 const fresh=():CornerRecord=>({time:0,line:0,pickup:0,caution:0});
@@ -16,8 +28,9 @@ export class DriverMemory{
    try{
      const saved=JSON.parse(localStorage.getItem(this.storageKey)??'null');
      if(Array.isArray(saved?.laps))this.laps=saved.laps.slice(-60);
-     if(saved?.revision!==revision || saved?.corners?.length!==count)return;
-     if(Array.isArray(saved.groups)&&saved.groups.length===groups)this.groups=saved.groups.map((r:GroupMemory)=>r&&Number.isFinite(r.step)&&r.step>=.025&&r.step<=1&&(!r.best||Object.values(r.best).every(Number.isFinite))&&(!r.weights||r.weights.every(v=>Number.isFinite(v)&&v>=0&&v<=1))?r:{step:.2,clean:0,failed:false});
+     if(saved?.physicsRevision!==physicsRevision || saved.revision!==revisionFor(this.storageKey) || saved?.corners?.length!==count)return;
+     if(Array.isArray(saved.groups)&&saved.groups.length===groups)
+       this.groups=saved.groups.map((r:GroupMemory,i:number)=>validGroup(r)?r:this.groups[i]);
      this.corners=saved.corners.map((r:CornerRecord)=>r && Number.isFinite(r.time)&&r.time>=0&&[r.line,r.pickup,r.caution].every(v=>Number.isFinite(v)&&v>=0&&v<=1)?r:fresh());
      if(Array.isArray(saved.slides))this.slides=saved.slides.filter((p:SlideMark)=>p && Number.isFinite(p.station) && p.station>=0 && Number.isFinite(p.speed) && p.speed>0 && Number.isFinite(p.safeSpeed) && p.safeSpeed>0 && p.safeSpeed<=p.speed);
    }catch{/* Storage can be unavailable in private browsing. */}
@@ -34,5 +47,5 @@ export class DriverMemory{
    if(mark)Object.assign(mark,next);else this.slides.push(next);
    this.save();
  }
- save(){try{localStorage.setItem(this.storageKey,JSON.stringify({revision,groups:this.groups,corners:this.corners,laps:this.laps,slides:this.slides}));}catch{/* Keep the session in memory. */}}
+ save(){try{localStorage.setItem(this.storageKey,JSON.stringify({revision:revisionFor(this.storageKey),physicsRevision,groups:this.groups,corners:this.corners,laps:this.laps,slides:this.slides}));}catch{/* Keep the session in memory. */}}
 }

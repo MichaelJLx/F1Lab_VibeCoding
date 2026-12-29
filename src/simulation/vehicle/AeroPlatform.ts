@@ -20,14 +20,22 @@ function floorEfficiency(gap:number){
  }
  return heightMap[heightMap.length-1][1];
 }
-export function platformForces(speed:number,wing:number,frontGap:number,rearGap:number,beta=0){
- const q=.5*1.225*speed*speed;
- const slip=Math.min(1,Math.sin(beta)**2/.03);
- const frontWing=1.05-.45*wing,rearWing=1.35-.70*wing;
+// Coefficients below include reference area (m²). Wing travel is the
+// measured actuator opening, independent of the driver's mode request.
+export function platformForces(speed:number,opening:number,frontGap:number,rearGap:number,beta=0,density=1.225){
+ const wing=Math.max(0,Math.min(1,opening));
+ const q=.5*density*speed*speed;
+ const cross=Math.sin(beta),slip=Math.min(1,cross*cross/.03);
+ const frontWing=(1.05-.45*wing)*(1-.04*slip);
+ const rearWing=(1.35-.70*wing)*(1-.07*slip);
  const frontFloor=1.15*floorEfficiency(frontGap)*(1-.035*slip);
  const rearFloor=1.45*floorEfficiency(rearGap)*(1-.07*slip);
  const frontDownforce=q*(frontFloor+frontWing);
  const rearDownforce=q*(rearFloor+rearWing);
- const drag=q*(.72+.15*(frontWing/1.05)**2+.17*(rearWing/1.35)**2+.16*((frontFloor+rearFloor)/2.60)**2+.025*slip);
- return {frontWing,rearWing,frontFloor,rearFloor,frontDownforce,rearDownforce,downforce:frontDownforce+rearDownforce,drag};
+ // Profile drag, induced drag and losses in yaw. The lateral force
+ // opposes sideslip, including while the rear is sliding on braking.
+ // Exclude tyre rolling losses, now applied at each contact patch.
+ const dragArea=.575+.19*(frontWing/1.05)**2+.22*(rearWing/1.35)**2+.14*((frontFloor+rearFloor)/2.60)**2+.065*slip;
+ const drag=q*dragArea,sideForce=-q*1.15*cross;
+ return {frontWing,rearWing,frontFloor,rearFloor,frontDownforce,rearDownforce,downforce:frontDownforce+rearDownforce,drag,dragArea,sideForce};
 }

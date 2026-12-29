@@ -207,7 +207,7 @@ header .brand{gap:5px;font-size:28px;letter-spacing:-1.2px;white-space:nowrap;co
 
 .header-actions>.segments button{min-width:52px;min-height:32px;font-size:12px}
 .control-console{
- display:grid;grid-template-columns:minmax(332px,1.15fr) minmax(305px,1.04fr) minmax(262px,.94fr) minmax(276px,1fr);
+ display:grid;grid-template-columns:minmax(344px,1.13fr) minmax(320px,1.07fr) clamp(132px,10.5vw,182px) minmax(296px,1fr);
  height:var(--console-height);flex:none;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;
  scrollbar-color:#c7c2b8 transparent;z-index:6;padding:8px 10px;border-top:1px solid #dedbd3
 }
@@ -226,7 +226,9 @@ header .brand{gap:5px;font-size:28px;letter-spacing:-1.2px;white-space:nowrap;co
 .console-toggle[aria-checked=true] i{background:#ec881a}
 .console-toggle[aria-checked=true] i:after{transform:translateX(10px)}
 .console-toggle:hover{background:#eae5da}
-.console-grid,.aids-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.console-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:12px}
+.aids-grid{display:grid;grid-template-rows:repeat(3,28px)}
+.aids-grid .console-toggle{gap:9px}
 .control-console .segments{padding:2px;gap:2px}
 .control-console .segments button{min-height:26px;font-size:12px;padding:3px 6px}
 .console-zone>.segments{display:flex;width:100%}
@@ -236,7 +238,7 @@ header .brand{gap:5px;font-size:28px;letter-spacing:-1.2px;white-space:nowrap;co
 .control-console .ers-caption strong{font-size:12px;transition:color .2s linear}
 .control-console .ers-gauge svg{height:10px;margin-top:1px}
 .ers-charge{transition:fill .2s linear}.is-charging .ers-caption em{color:#008f79}.is-charging .ers-gauge{filter:none}
-.control-console .vehicle-status{height:82px;flex:1;min-width:174px;max-width:295px;margin-inline:auto;border:0;border-radius:0;background:none;backdrop-filter:none;color:#333b3b}.control-console .vehicle-plan{height:80px;top:0;width:32px}.control-console .vehicle-outline{stroke:#444d50;fill:#f0eee7;stroke-width:2.2}.control-console .plan-floor{fill:#e0e1da;stroke:#7f8989}.control-console .plan-cockpit{fill:#cbd2cf;stroke:#4d585a}.control-console .wheel-status{width:70px;font-size:10px}.control-console .wheel-FL,.control-console .wheel-RL{left:0}.control-console .wheel-FR,.control-console .wheel-RR{right:0}.control-console .wheel-FL,.control-console .wheel-FR{top:1px}.control-console .wheel-RL,.control-console .wheel-RR{top:46px}.control-console .wheel-status span{font-size:10px;color:#48514f}.control-console .wheel-status strong{font-size:12px}.control-console .wheel-status small{font-size:8px;color:#68716e}.control-console .wheel-status .pressure-value{font-size:11px;color:#394440;margin-top:0}.control-console .vehicle-status-label{display:none}.control-console .tyre-fill{opacity:1}
+.control-console .vehicle-status{height:82px;flex:1;min-width:174px;max-width:295px;margin-inline:auto;border:0;border-radius:0;background:none;backdrop-filter:none;color:#333b3b}.control-console .vehicle-plan{height:80px;top:0;width:32px}.control-console .vehicle-outline{stroke:#444d50;fill:#f0eee7;stroke-width:2.2}.control-console .plan-floor{fill:#e0e1da;stroke:#7f8989}.control-console .plan-cockpit{fill:#cbd2cf;stroke:#4d585a}.control-console .wheel-status{width:70px;font-size:10px}.control-console .wheel-FL,.control-console .wheel-RL{left:0}.control-console .wheel-FR,.control-console .wheel-RR{right:0}.control-console .wheel-FL,.control-console .wheel-FR{top:6px}.control-console .wheel-RL,.control-console .wheel-RR{top:51px}.control-console .wheel-status span{font-size:10px;color:#48514f}.control-console .wheel-status strong{font-size:12px}.control-console .wheel-status small{font-size:8px;color:#68716e}.control-console .wheel-status .pressure-value{font-size:11px;color:#394440;margin-top:0}.control-console .vehicle-status-label{display:none}.control-console .tyre-fill{opacity:1}
 .session-times{display:flex;gap:6px;align-items:baseline;height:27px;font-variant-numeric:tabular-nums;white-space:nowrap}.session-times strong{font-size:18px;line-height:22px;font-weight:650;letter-spacing:-.5px}.session-times>span,.session-times em,.session-times small{font-size:9px}.session-times>span{color:#77796f}.session-times em{font-style:normal}.timing-zone .timing-segments{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:2px 0 5px}.timing-zone .timing-segments>div{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #d9d7cf;padding-bottom:2px;height:22px;font-size:11px}.timing-zone .timing-segments b{font-size:11px}.timing-zone .timing-segments .purple{color:#8f42c9;border-color:#a45ad9}.timing-zone .timing-segments .green{color:#16834a;border-color:#29a868}.timing-zone .timing-segments .yellow{color:#9b7700;border-color:#cba42b}
 .timing-actions{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .timing-actions button{padding:3px 9px;height:27px;border:1px solid #dfdcd2;border-radius:7px;background:#fffcf6;font-size:11px;color:#805019}
@@ -349,6 +351,23 @@ header .brand{gap:5px;font-size:28px;letter-spacing:-1.2px;white-space:nowrap;co
 .tyre-actions i{width:8px;height:8px;border-radius:50%;box-shadow:0 0 0 1px #27272a20}
 .tyre-actions button:first-child{min-width:46px}
 .tyre-actions button:nth-child(2){min-width:69px}
+.control-console .vehicle-status{container-type:inline-size;width:100%}
+.control-console .wheel-status strong{filter:brightness(.76)}
+.control-console .wheel-status{width:calc(50% - 19px);line-height:16px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.control-console .wheel-readings{align-items:center;gap:4px}
+.control-console :is(.wheel-FL,.wheel-RL) .wheel-readings{flex-direction:row-reverse}
+.control-console :is(.wheel-FR,.wheel-RR) .pressure-value{justify-content:flex-start}
+.control-console .tyre-temperature{font-size:13px;font-weight:650;color:#08765f;letter-spacing:-.02em}
+.control-console .tyre-temperature small{font-size:9px;font-weight:550;color:inherit;margin-left:1px}
+.control-console .tyre-temperature.cold{color:#206bb1}
+.control-console .tyre-temperature.hot{color:#c64418}
+.control-console .wheel-status .pressure-value{display:flex;align-items:center;gap:3px}
+@container (max-width:207px){
+ .control-console .wheel-readings{gap:1px;letter-spacing:-.035em}
+ .control-console .wheel-status strong{font-size:10px}
+ .control-console .wheel-status strong small{margin-left:0}
+ .control-console .tyre-temperature{font-size:11px}
+}
 .drive-zone h2 .segments{letter-spacing:0;background:#edeae2}
 .drive-zone h2 .segments button{min-width:50px;font-weight:550}
 .drive-zone .start-action{margin-left:auto;background:#ff951c;color:#231d15;touch-action:manipulation;
@@ -356,7 +375,7 @@ header .brand{gap:5px;font-size:28px;letter-spacing:-1.2px;white-space:nowrap;co
 .drive-zone .start-action:hover{background:#ffab4a}
 .drive-zone .start-action.retry{background:#fff0e7;color:#a43214;padding-inline:6px}
 @media(max-width:1199px){
- .control-console{padding-inline:4px;grid-template-columns:minmax(300px,1.14fr) minmax(265px,1fr) minmax(222px,.86fr) minmax(257px,1fr)}
+ .control-console{padding-inline:4px;grid-template-columns:minmax(302px,1.12fr) minmax(273px,1.05fr) 116px minmax(257px,1fr)}
  .console-zone{padding:0 7px}
  .console-zone h2{gap:5px;letter-spacing:0}
  .control-console .energy-controls{min-width:103px;width:103px}
@@ -368,12 +387,12 @@ header .brand{gap:5px;font-size:28px;letter-spacing:-1.2px;white-space:nowrap;co
  .session-times{gap:4px}
  .session-times strong{font-size:16px}
 }
-@media(max-width:1051px){
- .control-console{--zones:3;grid-template-columns:repeat(4,max(300px,calc(100% / var(--zones))));scroll-snap-type:x mandatory;padding-bottom:1px}
+@media(max-width:959px){
+ .control-console{--panel:max(302px,calc((100% - 116px)/2));grid-template-columns:var(--panel) var(--panel) 116px var(--panel);scroll-snap-type:x mandatory;padding-bottom:1px}
  .console-zone{scroll-snap-align:start;min-height:118px}
 }
-@media(max-width:909px){.control-console{--zones:2}}
-@media(max-width:609px){.control-console{--zones:1}}
+@media(max-width:719px){.control-console{--panel:max(302px,50%)}}
+@media(max-width:609px){.control-console{--panel:max(302px,100%)}}
 .reaction-result{position:absolute;top:18px;left:50%;transform:translateX(-50%);z-index:5;background:rgba(20,23,28,.94);border:1px solid #ffffff42;border-radius:14px;box-shadow:0 6px 22px #0a0c122b;color:white;max-width:96%;text-align:center;font-variant-numeric:tabular-nums}
 .reaction-result{padding:8px 18px;font-size:13px;pointer-events:none;animation:hide-reaction .3s ease 5s forwards}
 .reaction-result b{font-size:21px;color:#ffb963;margin-left:6px}

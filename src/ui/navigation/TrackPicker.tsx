@@ -37,7 +37,7 @@ export function TrackPicker({active,onChoose,onClose,error}: {error?:string,acti
           <div className="circuit-facts">{(c.length/1000).toFixed(3)} KM · {c.turns} TURNS</div>
         </button>)}
           </div>
-          <div className="track-attribution">赛道轮廓 · <a href="https://github.com/bacinger/f1-circuits" target="_blank" rel="noreferrer">Tomislav Bacinger / f1-circuits · MIT</a></div>
+          <div className="track-attribution">赛道轮廓 · <a href="https://github.com/bacinger/f1-circuits" target="_blank" rel="noreferrer">Tomislav Bacinger / f1-circuits · MIT</a>　赛道周边 · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors · ODbL</a>　地形 · <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noreferrer">Mapzen</a></div>
         </div>
       </div>
     </div>

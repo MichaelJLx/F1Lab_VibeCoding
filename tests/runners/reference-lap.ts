@@ -10,7 +10,7 @@ const circuit=circuitData('be-1925');
 const raceSpeed={points:circuit.reference!.speed};
 const turnStations=circuit.driving.turns;
 import {RacingLine} from '../../src/simulation/driving/RacingLine';
-import {Gearbox} from '../../src/simulation/vehicle/Gearbox';
+import {energyWindow,Gearbox} from '../../src/simulation/vehicle/Gearbox';
 import {Tyre} from '../../src/simulation/vehicle/Tyre';
 import {nominalGap,platformForces} from '../../src/simulation/vehicle/AeroPlatform';
 import {Suspension} from '../../src/simulation/vehicle/Suspension';
@@ -47,20 +47,21 @@ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
  getItem:(key:string)=>stored.get(key)??null,setItem:(key:string,value:string)=>stored.set(key,value)
 }});
 // A locked contact heats and wears one tread sector; heat decays but the flat survives.
-const slick=new Tyre(.35);slick.omega=40/.35;
+const slick=new Tyre(.35);slick.wearEnabled=true;slick.omega=40/.35;
 for(let i=0;i<120;i++)slick.step(1/240,40,-14000,4200,3200);
-assert.ok(slick.locked && Math.max(...slick.wear)>0 && slick.pressure>160);
-const damage=Math.max(...slick.wear),hot=Math.max(...slick.heat);
+// The locked patch can be narrower than one of the 48 display sectors.
+const scar=slick.angle,damage=slick.depthAt(scar),hot=Math.max(...slick.heat);
+assert.ok(slick.locked && damage>0 && slick.pressure>160);
 for(let i=0;i<1200;i++)slick.step(1/240,0,0,4000,2400);
-assert.equal(Math.max(...slick.wear),damage);assert.ok(Math.max(...slick.heat)<hot*.05);
+assert.equal(slick.depthAt(scar),damage);assert.ok(Math.max(...slick.heat)<hot*.05);
 // Optional consumption must affect both available drive and tyre grip.
 const battery=new Gearbox();battery.consumption=true;
-for(let i=0;i<1000;i++){const force=battery.update(.1,70);battery.account(70,force,.1,0);}
-assert.ok(battery.energy<5e6);
+for(let i=0;i<1000;i++){const force=battery.update(.1,70);battery.account(70,force,.1,force);}
+assert.ok(battery.energy<energyWindow);
 const depleted=battery.update(.01,70);battery.consumption=false;
 assert.ok(battery.update(.01,70)>=depleted);
-battery.account(70,0,.01,0);assert.equal(battery.energy,5e6);
-const worn=new Tyre(.35);worn.wearEnabled=true;worn.lateralG=4;worn.omega=60/.35;
+battery.account(70,0,.01,0);assert.equal(battery.energy,energyWindow);
+const worn=new Tyre(.35);worn.wearEnabled=true;worn.lateralSlip=.05;worn.lateralForce=3500;worn.omega=60/.35;
 for(let i=0;i<1000;i++)worn.step(.01,60,0,4000,4000);
 assert.ok(worn.degradation>0 && worn.grip<1);
 worn.wearEnabled=false;assert.equal(worn.grip,1);
@@ -68,7 +69,7 @@ const brakingPlatform=new Suspension(800,1.75,1.636);
 for(let i=0;i<240;i++)brakingPlatform.step(1/240,0,-30,0,0);
 assert.ok(brakingPlatform.loads.FL>brakingPlatform.loads.RL);
 // Only label canvases need a DOM; road geometry and the driving model run normally.
-Object.assign(globalThis,{document:{createElement:()=>({getContext:()=>({fillRect(){},fillText(){}})})}});
+Object.assign(globalThis,{document:{createElement:()=>({getContext:()=>({fillRect(){},fillText(){},beginPath(){},arc(){},stroke(){},strokeRect(){}})})}});
 const track=new CircuitTrack(circuit),car=new Cruise(track,new RacingLine(track));
 for(const key of ['FL','FR','RL','RR'] as const){
  const hub=new Vector3().fromArray(model.pivots[key]).add(new Vector3().fromArray(rig.wheels[key].center));
@@ -98,13 +99,29 @@ function checkExit(pose:ReturnType<Cruise['pose']>){
    assert.ok(y!==undefined && Math.abs(y-contact.y)<.08,'wheel support at pit exit '+car.s);
  }
 }
+// Count wheel reversals after 3° of travel in the opposite direction.
+// This includes normal turn-in and unwinding. Bound chatter on each lap
+// separately so a clean flying lap cannot mask a poor transit path.
+let extreme=0,direction=0,reversals=0;
+const changes:number[]=[];
+function observeSteering(){
+ if(car.speed<=5)return;
+ const wheel=car.dynamics.steer*10*180/Math.PI;
+ if(direction*(wheel-extreme)>0)extreme=wheel;
+ else if(Math.abs(wheel-extreme)>3){
+   if(direction)reversals++;
+   direction=Math.sign(wheel-extreme);
+   extreme=wheel;
+ }
+}
 let t1Kerb=0, crossingBrake=0, lineChange=0;
 let previousLine:Vector3[]|undefined;
 let kerbSamples=0,trailSamples=0;
 const stats=turnStations.map((_,i)=>({turn:i+1,error:0,g:0,kph:0,steer:0,edge:0}));
 car.lapCount=99;assert.equal(car.lapCount,44);
 car.lapCount=Number(process.env.REFERENCE_LAPS??1);
-const pitBox=track.pit!.point(circuit.grid.s);
+const pitBox=track.pit.point(circuit.pit.box.station);
+pitBox.y=track.getSurfaceHeightAt(pitBox,false)!;
 for(let start=0;start<2;start++){
  const parked=car.pose();
  assert.ok(parked.position.distanceTo(pitBox)<1e-6);
@@ -123,18 +140,33 @@ const fastComplex={minimum:Infinity,peakBrake:0};
 const peakRearSlip=[0,0];
 let kemmelSamples=0,kemmelFullThrottle=0,kemmelBrake=0;
 for(let frame=0;frame<18000*(car.lapCount+2) && car.status==='running';frame++){
- const lap=car.lap,station=car.s,time=car.elapsed;
+ const lap=car.lap,station=car.s,time=car.elapsed,prior=car.pose();
  car.tick(1/60);
+ if(car.lap!==lap){
+   changes.push(reversals);
+   extreme=direction=reversals=0;
+   const next=car.pose();
+   assert.ok(next.position.distanceTo(prior.position)<car.speed/60+.05,'no teleport across timing line');
+   assert.ok(next.quaternion.angleTo(prior.quaternion)<.003,'continuous timing line heading');
+ }
+ observeSteering();
  if(car.timed && car.lap!==lap){
    assert.equal(car.comparisons.length,8);
    car.comparisons.forEach((runs,i)=>{
-     assert.equal(runs.length,27);
+     assert.ok(runs.length<27 && runs.some(r=>r.valid),'bounded search with a valid group '+i);
+     assert.ok(runs.some(r=>r.cut===0) && runs.some(r=>r.cut>.5),'compare track-only and extended corridors');
      if(car.lap===2)console.log('Corner trial',i,runs.map(r=>[r.cut,r.late,+r.time.toFixed(3),+r.exit.toFixed(2),Math.round(r.brake),r.kerb,r.valid].join('/')).join(' '));
    });
  }
  if(car.lap!==lap)assert.equal(car.snapshot().power.energy,1);
  assert.equal(car.invalidLap,false,'normal driving must stay within the road and kerbs');
- if(!car.flying){assert.equal(car.aeroZone,0,'non-flying laps cannot activate straight mode');assert.equal(car.wingTravel,0);assert.ok(car.gearbox.electricKw<=0,'non-flying laps cannot deploy ERS');}
+ const approach=car.lap===1 && car.s>=track.profile.zones[0].start;
+ if(!car.flying){
+   if(!approach){assert.equal(car.aeroZone,0);assert.equal(car.wingTravel,0);}
+   assert.ok(car.gearbox.electricKw<=0,'non-flying laps cannot deploy ERS');
+ }
+ if(approach && car.s>track.profile.zones[0].start+1)assert.equal(car.aeroZone,1,'Spa out-lap SLM marker');
+ if(car.lap===2 && car.s<30)assert.equal(car.wingTravel,1,'the wing stays open across the timing line');
  if(car.lap===1 && car.s>160 && car.s<300)assert.ok(Math.min(car.dynamics.tyres.FR.omega,car.dynamics.tyres.RR.omega)>0);
  if(car.timed && car.s>=0 && car.s<50){
    crossingBrake=Math.max(crossingBrake,car.gearbox.brake);
@@ -179,8 +211,8 @@ for(let frame=0;frame<18000*(car.lapCount+2) && car.status==='running';frame++){
    const left=new Vector3(1,0,0).applyQuaternion(section.quaternion);
    const lateral=point.sub(section.position).dot(left);
    const wheelStation=track.wrap(car.s+local.z);
-   const kerbWidth=track.curbSide(wheelStation)===Math.sign(lateral)?.8:0;
-   const pitStation=car.lastLap?car.s-track.length:car.s;
+   const kerbWidth=track.curbWidth(wheelStation,lateral);
+   const pitStation=track.pit.routeStation(car.lastLap?car.s-track.length:car.s,!car.lastLap);
    let pitEdge=Infinity;
    if(!car.timed && pitStation>=-415 && pitStation<=488){
      const ps=pitStation+local.z,dir=track.pit!.point(ps+1).sub(track.pit!.point(ps-1)).normalize();
@@ -194,6 +226,10 @@ for(let frame=0;frame<18000*(car.lapCount+2) && car.status==='running';frame++){
  if(car.timed && car.gearbox.brake>.025 && Math.abs(car.dynamics.steer)>.025 && Math.abs(car.dynamics.ay)>4)trailSamples++;
  assert.ok(Number.isFinite(car.speed+car.dynamics.offset+car.dynamics.suspension.heave));
 }
+changes.push(reversals);
+console.log('Steering wheel reversals above 3 degrees per lap',changes);
+assert.equal(changes.length,car.lapCount+2);
+assert.ok(changes.every(n=>n>20 && n<65),'Spa steering oscillation regression');
 assert.ok(kemmelBrake<.02,"no phantom braking on Kemmel before the Les Combes braking zone");
 assert.ok(kemmelFullThrottle>kemmelSamples*.6,"Kemmel acceleration should use full throttle");
 assert.equal(car.history.length,car.lapCount);

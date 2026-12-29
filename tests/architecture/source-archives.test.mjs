@@ -16,6 +16,8 @@ test('all circuit source archives have traceable, intact files and consistent ti
     assert.deepEqual(Object.keys(index.categories).sort(), ['annotations', 'elevation', 'layout', 'pit-lane', 'sessions']);
     for (const [category, filename] of Object.entries(index.categories)) {
       const manifest = await readJSON(path.join(base, filename));
+      if (category === 'pit-lane') assert.ok(manifest.files.some(row => row.file === 'pit-profile.json'), circuit.directory);
+      if (category === 'layout') assert.ok(manifest.files.some(row => row.file === 'runoff-osm.json'), circuit.directory);
       assert.ok(manifest.files.length > 0, `${circuit.directory}/${category}`);
       assert.equal(new Set(manifest.files.map(row => row.file)).size, manifest.files.length);
       for (const row of manifest.files) {

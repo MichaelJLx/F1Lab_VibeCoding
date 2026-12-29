@@ -1,8 +1,10 @@
 import {useId} from 'react';
 import type {CruiseSnapshot} from '../../simulation/driving/Cruise';
+import {tyreCompounds} from '../../simulation/vehicle/TyreCompound';
 import plan from '../../../vehicles/rb22/instruments/plan-view.json';
 
 const corners=['FL','FR','RL','RR'] as const;
+const wheelNames={FL:'左前轮',FR:'右前轮',RL:'左后轮',RR:'右后轮'};
 export type PressureUnit='PSI'|'BAR'|'kPa';
 export const nextPressureUnit=(unit:PressureUnit):PressureUnit=>unit==='PSI'?'BAR':unit==='BAR'?'kPa':'PSI';
 export function pressureReading(kpa:number,unit:PressureUnit){return unit==='PSI'?(kpa/6.894757293).toFixed(1):unit==='BAR'?(kpa/100).toFixed(2):kpa.toFixed(0);}
@@ -31,6 +33,8 @@ export function ErsGauge({data,enabled}:{data:CruiseSnapshot;enabled:boolean}){
  </div>;
 }
 export function VehicleStatus({data,wearEnabled,unit='PSI'}:{data:CruiseSnapshot;wearEnabled:boolean;unit?:PressureUnit}){
+ const {optimal,window:band}=tyreCompounds[data.compound??'soft'];
+ const range=wearEnabled?`工作区间 ${optimal-band}–${optimal+band}°C`:'保持最佳胎温，磨损关闭';
  return <div className="vehicle-status" aria-label="四轮状态">
   <svg className="vehicle-plan" viewBox={plan.viewBox} role="img" aria-label="RB22 俯视图">
    <g className="vehicle-outline" fillRule="evenodd">{['floor','body','cockpit','front-wing','rear-wing'].map(name=><path key={name} className={`plan-${name}`} d={plan.components.find(c=>c.name===name)!.d}/>)}</g>
@@ -43,11 +47,16 @@ export function VehicleStatus({data,wearEnabled,unit='PSI'}:{data:CruiseSnapshot
   {corners.map(key=>{
    const t=data.tyres?.[key],wear=wearEnabled?clamp(t?.degradation??0,0,100):0,psi=clamp((t?.pressure??160)/6.894757293,0,60);
    const pressure=pressureReading(t?.pressure??160,unit);
-   return <div key={key} className={`wheel-status wheel-${key}`} aria-label={`${key} 磨损 ${wear.toFixed(1)}%，胎压 ${pressure} ${unit}`}>
-    <div><span>{key}</span><strong style={{color:wearColour(wear)}}>{wear.toFixed(1)}<small>%</small></strong></div>
-    <div className="pressure-value"><i style={{background:pressureColour(psi)}}/>{pressure} <small>{unit}</small></div>
+   const temperature=t?.temperature??optimal;
+   const state=temperature<optimal-band?'cold':temperature>optimal+band?'hot':'ready';
+   const label=`${wheelNames[key]} 胎温 ${Math.round(temperature)}°C，胎压 ${pressure} ${unit}，磨损 ${wear.toFixed(1)}%`;
+   return <div key={key} className={`wheel-status wheel-${key}`} aria-label={label} title={`${label} · ${range}`}>
+    <div className="wheel-readings">
+     <b className={`tyre-temperature ${state}`}>{Math.round(temperature)}<small>°C</small></b>
+     <strong style={{color:wearColour(wear)}}>{wear.toFixed(1)}<small>%</small></strong>
+    </div>
+    <div className="pressure-value"><i style={{background:pressureColour(psi)}}/>{pressure}<small>{unit}</small></div>
    </div>;
   })}
-  <span className="vehicle-status-label">磨损 · 胎压</span>
  </div>;
 }

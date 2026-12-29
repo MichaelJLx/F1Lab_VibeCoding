@@ -1,12 +1,28 @@
+import {TrackBarriers} from './TrackBarriers';
+import {RoadSpline} from './RoadSpline';
 import {drivingProfile} from './DrivingProfile';
 import {PitLane} from './PitLane';
 import * as T from 'three';
-import {addBrakingBoards,cornerPlate} from './BrakingBoards';
-import {TrackSurface} from './TrackSurface';
+import {addTrackBoards} from './BrakingBoards';
+import {TrackSurface,junctionGrade} from './TrackSurface';
 import type {CircuitData} from './CircuitData';
+function kerbScale({taper,start,end}:CircuitData['kerbs'][number],s:number){
+ return taper?taper.minimum+(1-taper.minimum)*T.MathUtils.smoothstep(Math.min(s-start,end-s),0,taper.distance):1;
+}
+function kerbWidth({width,widthProfile}:CircuitData['kerbs'][number],s:number){
+ if(!widthProfile)return width;
+ for(let i=1;i<widthProfile.length;i++){
+   const [a,w]=widthProfile[i-1],[b,v]=widthProfile[i];
+   if(s<=b)return T.MathUtils.lerp(w,v,T.MathUtils.smoothstep(s,a,b));
+ }
+ return widthProfile[widthProfile.length-1][1];
+}
 export class CircuitTrack {
+ private spline?:RoadSpline;
  pit:PitLane;
  readonly surface=new TrackSurface();
+ readonly barriers=new TrackBarriers();
+ readonly pitVertices:Float32Array;
  get id(){return this.layout.id;}
  getSurfaceHeightAt(point:T.Vector3,includeKerbs=true){return this.surface.heightAt(point,includeKerbs);}
  getTrackElevationAt(s:number,offset=0){const p=this.point(s,offset);return this.surface.heightAt(p)??p.y;}
@@ -23,30 +39,41 @@ export class CircuitTrack {
  constructor(public layout:CircuitData,signage=true){
  this.length=layout.geometryLength;
  const data=layout;
- const start=this.rawSample(data.grid.s),front=this.rawSample(data.grid.s+1),back=this.rawSample(data.grid.s-1);
+ // Pit geometry and map data use the original survey heading at the grid.
+ const anchor=(s:number)=>{
+   const t=this.wrap(s)/this.length*data.nodes.length,i=Math.floor(t),n=data.nodes;
+   return new T.Vector3().copy(n[i]).lerp(n[(i+1)%n.length],t-i);
+ };
+ const start=anchor(data.grid.s),front=anchor(data.grid.s+1),back=anchor(data.grid.s-1);
  this.startForward=front.clone().sub(back);this.spawnSlope=this.startForward.y/Math.hypot(this.startForward.x,this.startForward.z);this.startForward.y=0;this.startForward.normalize();this.startLeft=new T.Vector3(-this.startForward.z,0,this.startForward.x);
  this.spawn=start.addScaledVector(this.startLeft,data.grid.lateral);
  this.profile=drivingProfile(this);
  this.pit=new PitLane(this);
  const vertices:number[]=[],indices:number[]=[],curbVertices:number[]=[],curbColors:number[]=[],curbIndices:number[]=[],lines:T.Vector3[]=[];
- // Sample both boundaries once. Every kerb starts on the actual asphalt edge.
- const edgeCurve=(left:boolean)=>new T.CatmullRomCurve3(data.nodes.map(node=>
-   this.point(node.s,left?node.widthLeft:-node.widthRight)),true);
- const leftEdge=edgeCurve(true),rightEdge=edgeCurve(false);
+ // Generate one cross-section for the road, tyre contact, kerbs and paint.
+ // Tight turns need shorter chords. Leave the straight sections at 1 m.
  const stations=new Set<number>([0,this.length]);
- for(let i=1;i<Math.ceil(this.length);i++)stations.add(i);
+ for(let i=0;i<this.length;i++){
+   const pieces=Math.max(1,Math.ceil(Math.abs(this.curvature(i+.5,2))/.025));
+   for(let j=0;j<pieces;j++)stations.add(i+j/pieces);
+ }
  const bands=layout.kerbs;
- const stripeLength=layout.kerbStripeLength;
+ const stripeLength=layout.kerbStripeLength,palette=layout.trackside.kerbColors;
  for(const band of bands){stations.add(band.start);stations.add(band.end);for(const s of band.stations)stations.add(s);}
  this.curbBands=bands;
  const uv:number[]=[];
  const ordered=[...stations].sort((a,b)=>a-b);
  const kerbTops:T.Vector3[][]=[];
  const rows=ordered.map(s=>{
-   const t=s/this.length,left=leftEdge.getPoint(t),right=rightEdge.getPoint(t);
+   const left=this.point(s,this.width(s,1)),right=this.point(s,-this.width(s,-1));
    vertices.push(...left.toArray(),...right.toArray());
    const half=left.distanceTo(right)/2;
-   uv.push(half/2,s/2,-half/2,s/2);
+   // Offset the rubber texture by the surveyed line without displacing
+   // the mesh or the longitudinal station used by signs and paint.
+   const offsets=layout.reference?.lineOffsets;
+   const t=s/this.length*layout.nodes.length,k=Math.floor(t);
+   const shift=offsets?T.MathUtils.lerp(offsets[k%offsets.length],offsets[(k+1)%offsets.length],t-k):0;
+   uv.push((half-shift)/2,s/2,(-half-shift)/2,s/2);
    return {s,left,right,across:left.clone().sub(right).normalize()};
  });
  for(let i=0;i<rows.length-1;i++){
@@ -54,33 +81,32 @@ export class CircuitTrack {
    indices.push(j,j+2,j+1,j+1,j+2,j+3);
    lines.push(a.left,b.left,a.right,b.right);
    const mid=(ordered[i]+ordered[i+1])/2;
-   const band=bands.find(zone=>mid>=zone.start && mid<zone.end);
-   if(!band)continue;
-   const side=band.side;
-   const innerA=side>0?a.left:a.right,innerB=side>0?b.left:b.right;
-   // Fade configured kerb end ramps in both width and height. Contact uses these same vertices.
-   const taper=(s:number)=>band.taper?band.taper.minimum+(1-band.taper.minimum)*T.MathUtils.smoothstep(Math.min(s-band.start,band.end-s),0,band.taper.distance):1;
-   const ta=taper(ordered[i]),tb=taper(ordered[i+1]);
-   const outerA=innerA.clone().addScaledVector(a.across,band.width*ta*side);
-   const outerB=innerB.clone().addScaledVector(b.across,band.width*tb*side);
-   const flat=(p:T.Vector3)=>new T.Vector3(p.x,0,p.z);
-   this.curbFaces.push({s:mid,heights:[[band.innerHeight*ta,band.innerHeight*tb,band.outerHeight*ta],[band.outerHeight*ta,band.innerHeight*tb,band.outerHeight*tb]],faces:[new T.Triangle(flat(innerA),flat(innerB),flat(outerA)),
-     new T.Triangle(flat(outerA),flat(innerB),flat(outerB))]});
-   if(this.pit){
+   // Entry and exit kerbs can overlap on opposite sides of the road.
+   for(const band of bands){
+     if(mid<band.start || mid>=band.end)continue;
+     const side=band.side;
+     const innerA=side>0?a.left:a.right,innerB=side>0?b.left:b.right;
+     // Fade configured kerb end ramps in both width and height. Contact uses these same vertices.
+     const ta=kerbScale(band,ordered[i]),tb=kerbScale(band,ordered[i+1]);
+     const outerA=innerA.clone().addScaledVector(a.across,kerbWidth(band,a.s)*ta*side);
+     const outerB=innerB.clone().addScaledVector(b.across,kerbWidth(band,b.s)*tb*side);
+     const flat=(p:T.Vector3)=>new T.Vector3(p.x,0,p.z);
+     this.curbFaces.push({s:mid,heights:[[band.innerHeight*ta,band.innerHeight*tb,band.outerHeight*ta],[band.outerHeight*ta,band.innerHeight*tb,band.outerHeight*tb]],faces:[new T.Triangle(flat(innerA),flat(innerB),flat(outerA)),
+       new T.Triangle(flat(outerA),flat(innerB),flat(outerB))]});
      const top=(v:T.Vector3,h:number)=>new T.Vector3(v.x,v.y+h,v.z);
      const ia=top(innerA,band.innerHeight*ta),ib=top(innerB,band.innerHeight*tb),oa=top(outerA,band.outerHeight*ta),ob=top(outerB,band.outerHeight*tb);
      kerbTops.push([ia,ib,oa],[oa,ib,ob]);
+     const offset=curbVertices.length/3,color=new T.Color(palette[Math.floor(mid/stripeLength)%palette.length]);
+     for(const [k,v] of [innerA,outerA,innerB,outerB,innerA,innerB,outerA,outerB].entries()){
+       curbVertices.push(v.x,v.y+([band.innerHeight*ta,band.outerHeight*ta,band.innerHeight*tb,band.outerHeight*tb,0,0,0,0][k]),v.z);
+       curbColors.push(color.r,color.g,color.b);
+     }
+     // Close the raised inner lip down to the shared edge, including at grazing angles.
+     const faces=[0,2,1,1,2,3,4,5,0,0,5,2,1,3,6,6,3,7,4,6,5,5,6,7];
+     if(ordered[i]===band.start)faces.push(4,0,6,6,0,1);
+     if(ordered[i+1]===band.end)faces.push(5,7,2,2,7,3);
+     for(const index of faces)curbIndices.push(offset+index);
    }
-   const offset=curbVertices.length/3,color=new T.Color(Math.floor(mid/stripeLength)%2?0xd09b14:0x9d201c);
-   for(const [k,v] of [innerA,outerA,innerB,outerB,innerA,innerB,outerA,outerB].entries()){
-     curbVertices.push(v.x,v.y+([band.innerHeight*ta,band.outerHeight*ta,band.innerHeight*tb,band.outerHeight*tb,0,0,0,0][k]),v.z);
-     curbColors.push(color.r,color.g,color.b);
-   }
-   // Close the raised inner lip down to the shared edge, including at grazing angles.
-   const faces=[0,2,1,1,2,3,4,5,0,0,5,2,1,3,6,6,3,7,4,6,5,5,6,7];
-   if(ordered[i]===band.start)faces.push(4,0,6,6,0,1);
-   if(ordered[i+1]===band.end)faces.push(5,7,2,2,7,3);
-   for(const index of faces)curbIndices.push(offset+index);
  }
  const geom=new T.BufferGeometry();geom.setAttribute('position',new T.Float32BufferAttribute(vertices,3));geom.setIndex(indices);geom.computeVertexNormals();
  geom.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
@@ -88,18 +114,20 @@ export class CircuitTrack {
  let seed=1729;
  for(let i=0;i<pixels.length;i+=4){
    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
-   const grain=156+(seed>>>25)*.65+(seed%19===0?18:0);
+   const grain=Math.min(255,156+(seed>>>25)*.65+(seed%19===0?18:0));
    pixels.fill(grain,i,i+3);pixels[i+3]=255;
  }
  const asphalt=new T.DataTexture(pixels,size,size);
  asphalt.wrapS=asphalt.wrapT=T.RepeatWrapping;
  asphalt.generateMipmaps=true;asphalt.minFilter=T.LinearMipmapLinearFilter;
  asphalt.magFilter=T.LinearFilter;asphalt.needsUpdate=true;
- this.road=new T.Mesh(geom,new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.0008,envMapIntensity:.08,color:0x666767,roughness:1,metalness:0,side:T.DoubleSide,transparent:true,opacity:.62}));this.road.name='Circuit road';this.group.add(this.road);
- if(this.pit){
+ this.road=new T.Mesh(geom,new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.0008,envMapIntensity:.08,color:0x666767,roughness:1,metalness:0,side:T.DoubleSide,forceSinglePass:true}));this.road.name='Circuit road';this.group.add(this.road);
+ {
    for(let i=1;i<rows.length;i++){const a=rows[i-1],b=rows[i],junction=!(a.s>this.pit.exit+20&&b.s<this.length+this.pit.entry-20);this.surface.addFace(a.left,b.left,a.right,'asphalt',junction);this.surface.addFace(a.right,b.left,b.right,'asphalt',junction);}
-   const lane=this.pit.surface(this.road.material as T.Material);
+   const lane=this.pit.surface(this.road.material as T.Material,junctionGrade(rows,this.pit.entry,this.pit.exit));
+   this.pitVertices=lane.road.geometry.getAttribute("position").array as Float32Array;
    for(const [a,b,c] of kerbTops)this.surface.addFace(a,b,c,'kerb');
+   for(const {start,end} of this.pit.dividerSegments())this.barriers.add(start,end,.14,.55);
    if(signage){this.road.add(lane.road);this.markings.add(lane.paint,this.pit.fence());}
    else{lane.road.geometry.dispose();lane.paint.geometry.dispose();(lane.paint.material as T.Material).dispose();}
  }
@@ -129,27 +157,58 @@ export class CircuitTrack {
  painted.setAttribute('position',new T.Float32BufferAttribute(paint,3));
  painted.setAttribute('color',new T.Float32BufferAttribute(colors,3));
  this.markings.add(new T.Mesh(painted,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
- if(signage)this.profile.turns.forEach((station,index)=>{
-   const plate=cornerPlate(index+1);
-   const outside=this.curvature(station)>0?-1:1;
-   let offset=this.width(station,outside)+1.5;
-   // Clear the entire sign face and the pit approach near pit approaches.
-   while(this.pit && offset<60 && [-1,0,1].some(ds=>this.getSurfaceHeightAt(this.point(station+ds,outside*offset),false)!==undefined))offset+=1;
-   plate.position.copy(this.point(station,outside*(offset+.6)));
-   plate.quaternion.copy(this.pose(station).quaternion);plate.rotateY(Math.PI);this.signs.add(plate);
- });
- if(signage)addBrakingBoards(this);
+ if(signage)addTrackBoards(this);
  this.group.name=layout.name;
  }
  gridOffset(station=this.layout.grid.s){
    return this.layout.grid.lateral || Math.min(3,this.width(station)-2);
  }
  wrap(s:number){return ((s%this.length)+this.length)%this.length;}
- rawSample(s:number,target=new T.Vector3()){const w=this.wrap(s),n=this.layout.nodes.length,t=w/this.length*n,i=Math.floor(t),f=t-i,a=this.layout.nodes[i],b=this.layout.nodes[(i+1)%n];return target.set(a.x+(b.x-a.x)*f,a.y+(b.y-a.y)*f,a.z+(b.z-a.z)*f);}
- width(s:number,lateral=1){const i=Math.floor(this.wrap(s)/this.length*this.layout.nodes.length);return lateral>=0?this.layout.nodes[i].widthLeft:this.layout.nodes[i].widthRight;}
- point(s:number,lateral=0,target=new T.Vector3()){const scratch=this.sampleScratch,p=this.rawSample(s,scratch.p),f=this.rawSample(s+1,scratch.a).sub(this.rawSample(s-1,scratch.b));f.y=0;f.normalize();p.addScaledVector(scratch.left.set(-f.z,0,f.x),lateral);
- const node=this.layout.nodes[Math.floor(this.wrap(s)/this.length*this.layout.nodes.length)];p.y+=lateral*Math.tan((node.bankAngle??0)*Math.PI/180);p.sub(this.spawn);return target.set(p.dot(this.startLeft),p.y,p.dot(this.startForward));}
- curbSide(s:number){const band=this.curbBands.find(b=>s>=b.start && s<=b.end);return band?.side??0;}
+ rawSample(s:number,target=new T.Vector3()){
+   return (this.spline??=new RoadSpline(this.layout)).sample(this.wrap(s),target);
+ }
+ width(s:number,lateral=1){
+   const nodes=this.layout.nodes,t=this.wrap(s)*nodes.length/this.length,i=Math.floor(t);
+   const key=lateral>=0?'widthLeft':'widthRight';
+   return T.MathUtils.lerp(nodes[i][key],nodes[(i+1)%nodes.length][key],t-i);
+ }
+ point(s:number,lateral=0,target=new T.Vector3()){
+   const scratch=this.sampleScratch,p=this.rawSample(s,scratch.p);
+   if(lateral!==0){
+     const f=this.rawSample(s+1,scratch.a).sub(this.rawSample(s-1,scratch.b));
+     f.y=0;f.normalize();
+     p.addScaledVector(scratch.left.set(-f.z,0,f.x),lateral);
+     const node=this.layout.nodes[Math.floor(this.wrap(s)/this.length*this.layout.nodes.length)];
+     p.y+=lateral*Math.tan((node.bankAngle??0)*Math.PI/180);
+   }
+   p.sub(this.spawn);
+   return target.set(p.dot(this.startLeft),p.y,p.dot(this.startForward));
+ }
+ // Place boards on the rendered chord, including sub-metre apex sections.
+ roadEdge(s:number,side:number){
+   const uv=this.road.geometry.getAttribute('uv'),vertices=this.road.geometry.getAttribute('position');
+   const station=this.wrap(s);
+   let lo=0,hi=uv.count/2-1;
+   while(hi-lo>1){
+     const mid=(lo+hi)>>>1;
+     if(uv.getY(2*mid)*2<=station)lo=mid;else hi=mid;
+   }
+   const a=2*lo+(side>0?0:1),b=a+2;
+   const fraction=(station/2-uv.getY(a))/(uv.getY(b)-uv.getY(a));
+   return new T.Vector3().fromBufferAttribute(vertices,a).lerp(new T.Vector3().fromBufferAttribute(vertices,b),fraction);
+ }
+ curbSide(s:number){
+   let side=0;
+   for(const b of this.curbBands)if(s>=b.start && s<=b.end){
+     if(side && side!==b.side)return Math.sign(this.curvature(s));
+     side=b.side;
+   }
+   return side;
+ }
+ curbWidth(s:number,offset:number){
+   const band=this.layout.kerbs.find(b=>b.side===Math.sign(offset) && s>=b.start && s<=b.end);
+   return band?kerbWidth(band,s)*kerbScale(band,s):0;
+ }
  curbRise(station:number,contact:T.Vector3,across?:T.Vector3){
    // Strips are stored in station order. Only inspect triangles near this wheel.
    let lo=0,hi=this.curbFaces.length;
@@ -178,12 +237,17 @@ export class CircuitTrack {
    if(under===this.lastUnder)return;
    this.lastUnder=under;
    const mat=this.road.material as T.MeshStandardMaterial;
-   mat.transparent=under;
+   // Main and pit asphalt share this material. Keep double-sided normals in
+   // both modes and refresh the OPAQUE variant only when crossing the road.
+   if(mat.transparent!==under){
+     mat.transparent=under;
+     mat.needsUpdate=true;
+   }
    mat.opacity=under?.08:1;
    mat.depthWrite=!under;
    this.curbs.visible=this.markings.visible=!under;
    (this.edges.material as T.LineBasicMaterial).opacity=under?.08:.35;
  }
- dispose(){this.surface.clear();const textures=new Set<T.Texture>(),materials=new Set<T.Material>(),geometries=new Set<T.BufferGeometry>();this.group.traverse(o=>{if(o instanceof T.InstancedMesh)o.dispose();if(o instanceof T.Mesh||o instanceof T.Line){geometries.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])materials.add(m);}});for(const m of materials){for(const value of Object.values(m))if(value instanceof T.Texture)textures.add(value);m.dispose();}for(const t of textures)t.dispose();for(const g of geometries)g.dispose();}
+ dispose(){this.surface.clear();this.barriers.clear();const textures=new Set<T.Texture>(),materials=new Set<T.Material>(),geometries=new Set<T.BufferGeometry>();this.group.traverse(o=>{if(o instanceof T.InstancedMesh)o.dispose();if(o instanceof T.Mesh||o instanceof T.Line){geometries.add(o.geometry);for(const m of Array.isArray(o.material)?o.material:[o.material])materials.add(m);}});for(const m of materials){for(const value of Object.values(m))if(value instanceof T.Texture)textures.add(value);m.dispose();}for(const t of textures)t.dispose();for(const g of geometries)g.dispose();}
 
 }

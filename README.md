@@ -61,18 +61,32 @@ npm run dev
 <a id="功能与进度"></a>
 ## 🧭 功能与进度
 
+| 任务标识 | 主题 | 状态 | 更新日期 | 当前实现 |
+| --- | --- | --- | --- | --- |
+| 2026-12-29_08_整车物理校核 | 24 站空力、四轮受力与温度、动力回收及驾驶策略 | 已完成 | 2026-12-30 | [整车模型](src/simulation/vehicle/) · [模拟车手](src/simulation/driving/Cruise.ts) · [物理回归](tests/vehicle/physics.ts) |
+| 2026-12-29_07_Spa转向与帧平顺性 | Spa 出入站走线、全车转向与出弯控制、画面平滑和渲染开销 | 已完成 | 2026-12-29 | [车手控制](src/simulation/driving/Cruise.ts) · [车身插值](src/scene/vehicle/CarMotion.ts) · [整圈回归](tests/runners/reference-lap.ts) · [画面回归](tests/visualization/presentation.ts) |
+| 2026-12-29_06_全赛道边界修复与复检 | 24 站道路边界、隔墙、标牌、孤立路肩和碰撞同步，逐米相机复检 | 已完成 | 2026-12-29 | [当前报告与逐米回放](outputs/2026-12-29_06_全赛道边界修复与复检/边界复检.html) · [边界生成](src/scene/environment/landscape.worker.ts) · [回归检查](tests/visualization/presentation.ts) |
+| 2026-12-29_05_全赛道相机巡检 | 24 站主路及维修道逐米相机检查，含护墙、路肩和标牌 | 已完成 | 2026-12-29 | 历史回放仅保留在本地，线上请查看[修复后复检报告](outputs/2026-12-29_06_全赛道边界修复与复检/边界复检.html) |
+| 2026-12-29_04_赛道环境与直道模式 | 四轮胎温布局、Spa 直道模式与 24 站场景衔接 | 已完成 | 2026-12-29 | [控制台](src/ui/controls/VehicleStatus.tsx) · [直道模式](src/simulation/driving/Cruise.ts) · [赛道场景](src/scene/environment/) · [逐站检查](tests/visualization/presentation.ts) |
+| 2026-12-29_03_轮胎温度与车手调校 | 四轮胎温、配方圈速差异与斯帕进攻策略 | 已完成 | 2026-12-29 | [轮胎模型](src/simulation/vehicle/Tyre.ts) · [控制台](src/ui/controls/VehicleStatus.tsx) · [车手策略](src/simulation/driving/Cruise.ts) · [联动测试](tests/vehicle/tyre-controls.ts) |
+| 2026-12-29_02_斯帕走线与学习 | 斯帕车手走线寻优、赛道边界与跨圈学习 | 已完成 | 2026-12-29 | [路线策略](src/simulation/driving/KerbLine.ts) · [驾驶控制](src/simulation/driving/Cruise.ts) · [整圈验证](tests/runners/reference-lap.ts) |
+| 2026-12-29_01_赛道路缘与碰撞 | 24 站道路平顺性、地表衔接与近场碰撞 | 已完成 | 2026-12-29 | [场景](src/scene/environment/) · [接地与碰撞](src/tracks/) · [逐站校验](tests/visualization/presentation.ts) |
+
 | 模块 | 当前能力 |
 | --- | --- |
 | **赛道浏览** | 24 站目录、独立维修区与完整跑圈；各站共用四轮动力学、ERS、轮胎与主动翼规则 |
-| **日光与阴影** | 全赛道使用随行驶时间变化的太阳光、天空反射与 ACES 电影色调映射。车辆在路面和维修区投下实时阴影，渲染分辨率随持续帧耗时调节 |
-| **Spa 环境** | 根据赛道高程、[官方地图](circuits/spa/sources/elevation/Spa官方地图_2026.pdf)和[看台指南](https://www.spagrandprix.com/en/news/16_where-to-sit-at-the-belgian-grand-prix)近似生成山林、缓冲区、护栏、维修楼与空看台。一号弯内侧护墙与维修区隔墙衔接。地形和植被由后台线程生成，远山与远处林带使用简化网格，车底视图隐藏环境 |
+| **日光与阴影** | 全赛道使用随行驶时间变化的太阳光、天空反射与 ACES 电影色调映射。车辆在路面和维修区投下实时阴影，遇到连续或间歇性掉帧时逐档降低三维场景分辨率，帧率稳定后逐档恢复。画布尺寸和仪表界面保持不变 |
+| **24 站场景** | 每站按公布圈长校准三维中心线，左右两侧按里程分别配置路肩、草地、砂石床、沙地、铺装和护墙。林带、建筑立面、看台座席和车库门窗用贴图表现细节，近场保留接地和碰撞。独立处理 Spa 双维修区、铃鹿立交、摩纳哥隧道及亚斯码头出站下穿。[逐站数据及精度说明](docs/sources.md#全赛道环境与精度) |
 | **发车格起步** | 默认从 P 区出站。在底栏「驾驶与空力」选择「发车格」进入第一格，两侧预备面板闪烁 5 秒，五组红灯每秒亮一组。全亮后模拟发令员随机等待 0.2–3 秒，龙门架红灯全灭时按空格键或点击底栏「起步」。提前输入提示抢跑，可重新发车。反应时间以毫秒显示，计入首圈用时 |
-| **驾驶流程** | 维修区出站、按赛道正赛圈数上限设置有效飞驰圈与进站；四轮完全越界后自动复位，本圈作废且不占有效圈数 |
+| **驾驶流程** | 维修区出站、按赛道正赛圈数上限设置有效飞驰圈与进站；撞到实体护墙或四轮完全越界后自动复位，本圈作废且不占有效圈数 |
 | **走线规划** | 全赛道按弯道与连续弯分组，联合比较入弯位置、弯心时机与出弯走线，以整组通过时间筛选 |
+| **转向与画面同步** | 车手根据前方走线、横向偏差和侧滑调整转向，出弯时按后轮抓地逐步给油。车身、悬挂、车轮与跟车镜头在相邻的 240 Hz 物理步之间同步插值。斯帕出入站圈与飞驰圈共用平滑走线算法，出入站圈不主动压肩 |
+| **斯帕极限推进** | 19 个弯分成 8 组，比较只用沥青和不同路肩余量的路线。车手尝试更晚刹车、提高弯心速度和提早给油，按弯组用时和出弯后最多 120 米的预计用时选线。压肩本身没有奖励。后轮抓地力下降时，车手会根据转向角和侧滑调整给油 |
 | **跨圈调整** | 保留各组历史安全最快策略，与小步探索逐项比较；失误后回退并缩小探索步长；最佳走线显示当前预测路线，开关只影响显示，后台保留完整候选策略比较 |
-| **车辆动力学** | 四轮载荷转移、独立悬架、滑移与横摆、循迹刹车、八速传动及主动翼联动 |
+| **车辆动力学** | 四轮按各自轮载、胎压和路面分配纵横向抓地力，联动车身横摆、悬架、制动、差速器、八速传动及主动翼 |
 | **轮胎与悬挂** | 单轮抱死平斑随胎面旋转、摩擦白烟、四轮独立弹簧与阻尼、胎面接地形变和悬架连杆联动。底盘采用 0.22° 前低后高的静态倾角，每秒采样 240 次路面。10 个接触点共同计算支撑力与摩擦功，只有金属滑块擦地时产生带反弹拖尾的火花 |
-| **能源与轮胎** | 两个消耗开关默认关闭，保持满电与满抓地力；仅有效飞驰圈可部署 ERS 和开启直道模式，其余圈程锁定基础模式，开启消耗时仍可制动回收 |
+| **能源与轮胎** | 两个消耗开关默认关闭，保持满电、零磨损和各配方的最佳胎温。胎温以 °C 显示在俯视图对应轮胎旁，蓝色偏冷，绿色处于工作区间，橙红色过热。仅有效飞驰圈可部署 ERS，开启消耗时仍可制动回收 |
+| **直道模式** | 飞驰圈按各站标牌对应区间控制主动翼。Spa 出站圈驶出末弯后，在 6846.45 米处的 SLM ON 牌开始展开，保持至跨过计时线。制动、进站和无效圈限制仍生效 |
 | **空力展示** | 上游烟流、车身绕流、底板通道与尾流；独立 Cp 车身着色，关闭后恢复涂装，四轮保持原材质 |
 | **实时遥测** | 最近 400 m 的车速／踏板、气动、底盘曲线；上一飞驰圈同位置对比、最快圈与差距、分段配色及理论最快圈 |
 | **车内仪表** | 20 Hz 实时车速、挡位、转速、圈时与差距、ERS 充放电、空力模式、四轮温度／胎压／磨损；实体 LED 随转速点亮，回放读取对应时刻数据 |
@@ -81,13 +95,31 @@ npm run dev
 
 赛道布局、维修区道路与赛事图的来源见 [素材与赛道来源](docs/sources.md)。
 
-底栏提供 PSI／BAR／kPa 胎压单位切换、软／中性／硬胎配方切换和「换新胎」。配方同步影响驾驶规划、轮胎抓地力、磨损与侧壁色环；换胎恢复胎压并清除磨损和平斑，保留当前圈次、里程与车轮转动。视图辅助保留最佳走线、赛道提示牌、结构视图和环绕，下方提供车底、侧面、顶部、车头与车尾快捷机位。底栏高度为 136 px，窄屏可横向滚动切换分区。
+底栏提供 PSI／BAR／kPa 胎压单位切换、软／中性／硬胎配方切换和「换新胎」。配方同步影响驾驶规划、轮胎抓地力、磨损与侧壁色环；换胎恢复胎压并清除磨损和平斑，保留当前圈次、里程与车轮转动。视图辅助采用单列窄栏，依次为最佳走线、结构视图和环绕。弯号、刹车距离、直道模式和维修区标牌默认固定在道路边缘。机位从顶栏切换。底栏高度为 136 px，窄屏可横向滚动切换分区。
+
+### 驾驶模式与动力回收
+
+车手在同一套车辆模型上改变油门、刹车和电能分配。极限推进优先出弯加速，稳健节奏降低目标速度、放缓加速并多保留电量。60 和 120 km/h 巡航限制最高目标速度，弯道和维修区仍可继续降速，巡航不部署电机助力。接近最大转向角的发卡弯会提前释放制动力，减少前轮卸载时的抱死风险。
+
+开启「ERS 消耗」后，电机按实际后轴转速和扭矩计量。可用电量窗口为 4 MJ，每圈基础回收上限为 8.5 MJ，过线只重置本圈回收额度。后轮完全抱死时停止回收。关闭消耗时保持满电，仍遵守发车和车速功率限制。发车格起步首次达到 50 km/h 后允许助力，常规电功率上限为 350 kW，290 km/h 后递减，345 km/h 归零。规则参考 [FIA 2026 技术规则第 19 版 C5.2](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_c_technical_-_iss_19_-_2026-06-25.pdf#page=65)。本模型采用干地常规工况，未单独模拟超车特例和赛事临时限值。
+
+### 轮胎与圈速
+
+开启「轮胎磨损」后，四个车轮按轮载、纵横向滑移和胎体变形独立升温与散热。未被电机回收的摩擦制动功有一小部分通过轮辋延迟传给轮胎。胎温改变胎压，偏离工作压力会减少可用抓地力。过热会加快磨损，累积磨损会削弱制动、转向和牵引能力。切换配方相当于换上新胎，初温为 80°C。行驶中开启磨损会沿用当前胎温。关闭磨损会立即清除磨损和平斑，保持最佳胎温，仍可发生瞬时抱死和冒烟。
+
+| 配方 | 最佳胎温 | 工作区间 | 相对峰值抓地力 | 基础磨损倍率 |
+| --- | ---: | ---: | ---: | ---: |
+| 红 · 软胎 | 96°C | 88–104°C | 100% | 1.00 |
+| 黄 · 中性胎 | 100°C | 91–109°C | 98% | 0.73 |
+| 白 · 硬胎 | 104°C | 94–114°C | 96% | 0.52 |
+
+以上为[模拟器调校参数](src/simulation/vehicle/TyreCompound.ts)，不代表厂商实测值。三种配方通过车辆动力学和速度规划影响圈速。24 站按配方、磨损开关和 ERS 消耗设置分别保存弯道策略和打滑记录，同一场次的圈速仍可放在一起比较。
 
 ### 空气动力学
 
 空气流场与空力读数在首次进入及切换赛道时默认关闭。待发车时开启流场可查看 70 m/s 的静态风洞预览，车辆受力读数仍按实际车速计算。起步后烟流随车辆运动和姿态变化。前翼左右双襟翼组件同步降低迎角；尾翼两片活动翼绕后部共同横轴整体收平，打开主翼上方通道。翼间连接件保持刚性随动，鼻锥与尾翼壳体作动杆沿安装点伸缩，开闭过渡为 300 ms。路面沿用默认沥青材质，观察车底时自动淡出。
 
-车辆受力模型根据车速、翼面开度、离地间隙与姿态计算下压力和阻力。烟流采用近似速度场及部件边界约束，翼面 Cp 以公开 NACA 0012 压力测点为参考。
+根据各站高程估计干空气密度，用车速、翼面开度、离地间隙和侧滑角计算前后轴下压力、阻力及侧向力。车手规划与实际行驶共用高程基准。烟流采用近似速度场及部件边界约束，翼面 Cp 以公开 NACA 0012 压力测点为参考。
 
 - **流场计算：** 车身与活动翼使用实模预烘焙的 25 mm 距离场，轮胎边界随轮轴更新；Web Worker 以最高 8 Hz 推演完整路径，避免实时遍历整车三角面。
 - **连续显示：** 沿来流方向逐截面构造烟带，两侧边缘随中心线连续推进。宽度在狭窄处提前收束，绕过障碍后逐渐展开。烟流按平滑后的弧长与局部流速计算通过时间，GPU 同步插值路径、截面和浓度。加载时预热完整流线，开关复用常驻缓冲区并快速渐显，关闭后停止持续求解；高斯羽化与连续噪声浓度扩散形成柔和烟束。
@@ -100,7 +132,7 @@ npm run dev
 | 区域 | 内容 |
 | --- | --- |
 | 顶栏 | 赛道目录、分段式视角切换、飞驰圈数、播放／暂停与重置 |
-| 底部 HUD | 赛道小地图、可独立收起的宽幅遥测、圆形车速／油门／刹车码表 |
+| 底部 HUD | 赛道小地图、可独立收起的宽幅遥测、圆形车速表（左侧红色刹车、右侧绿色油门） |
 | 四区底栏 | ERS 与轮胎开关、四轮俯视状态、驾驶节奏、空力与视图辅助、S1／S2／S3 |
 | 气动载荷 | 模式徽章、轴荷分配、阻力与效率标尺、流速及 Cp 色阶 |
 
@@ -108,7 +140,9 @@ npm run dev
 
 T-Cam 保留原模型材质与涂装，车载镜头从当前模型提取位置并隐藏自身支架。头盔机位固定在随悬挂运动的座舱眼位，每帧同步读取底盘位置与朝向。视场角为垂直 70°，发车格待发时视线抬向灯架，起步后逐渐回到前方路面。头盔视野保留眉沿、脸颊衬垫和 Halo 遮挡。
 
-常规视图在 ACES 色调映射后进行轻量色彩调整与镜头边缘衰减。车载镜头带轻微广角畸变，头盔模式将面罩近似为内外表面局部平行的薄片，模拟光线穿过面罩后的微小横移，保留上缘防眩和微弱天光反射。镜面细划痕和浮尘随入射光变化，亮部在镜片上产生轻微散射。两侧视野开放，仅在眉沿与脸颊处柔和遮挡。龙门架的五组双红灯使用遮光罩、弧面透镜与交错排列的 LED 灯珠。近处可见灯芯和反光杯，远处按像素覆盖范围合并灯珠亮度。
+行驶时，动态模糊根据相机位移、转动和景物深度计算，模拟曝光时间随车速逐渐增加。头盔与车载视角下，近处路面和两侧护栏的拖影更明显，前方视野、座舱与仪表保持清晰。停车、暂停和切换机位时清除运动量。
+
+常规视图在 ACES 色调映射后进行轻量色彩调整与镜头边缘衰减。车载镜头带轻微广角畸变，头盔模式将面罩近似为内外表面局部平行的薄片，模拟光线穿过面罩后的微小横移，保留上缘防眩和微弱天光反射。镜面擦拭细纹、浮尘和局部残留污痕随入射光变化，亮部在镜片上产生轻微散射。正前方的痕迹较淡，两侧更明显。两侧视野开放，仅在眉沿与脸颊处柔和遮挡。龙门架的五组双红灯使用遮光罩、弧面透镜与交错排列的 LED 灯珠。近处可见灯芯和反光杯，远处按像素覆盖范围合并灯珠亮度。
 
 | 操作 | 头盔视角响应 |
 | --- | --- |
@@ -121,7 +155,9 @@ T-Cam 保留原模型材质与涂装，车载镜头从当前模型提取位置�
 
 方向盘屏幕以 20 Hz 刷新遥测，顶部 ERS 电量条实时联动，原模型的静态 KERS 覆盖条已隐藏。下部五个旋钮使用哑光深色表面与独立紧凑刻度盘，保留功能标识及方向盘转动绑定；刻度纹理仅在加载时生成。
 
-四轮完全离开沥青及路肩后，车辆会短暂停顿并在前方中心线复位，保留电量、胎温与累计磨损，清除抱死平斑，随后平滑回到当前走线。本圈计时与分段均标为「无效圈」，不进入圈速榜；重新通过起终点后开始新的有效飞驰圈。走线贴合路面上方 3 cm，显示开关不改变驾驶决策。
+轮胎压到赛道外侧时，按铺装、草地、砂石或沙地的高度与抓地系数分别计算。碰到泡沫路牌时，路牌倒伏。撞到实体护墙等固定障碍，或四轮完全离开赛道、维修道及路肩后，车辆会短暂停顿并在前方中心线复位，保留电量、胎温与累计磨损，清除抱死平斑，随后平滑回到当前走线。本圈计时与分段均标为「无效圈」，不进入圈速榜；重新通过起终点后开始新的有效飞驰圈。走线贴合路面上方 3 cm，显示开关不改变驾驶决策。
+
+斯帕计时圈单独检查白线。白线属于赛道，路肩可支撑轮胎。四轮接地范围都越过白线时，本圈作废。只要还有轮胎在路肩上，车辆就可以自行驶回。规则依据见 [FIA F1 运动规则 B 节](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_b_sporting_-_iss_07_-_2026-06-25.pdf#page=12)。
 
 <a id="技术架构"></a>
 ## 🛠️ 技术架构
@@ -148,9 +184,11 @@ flowchart LR
     GPU --> Scene
 ```
 
-相邻弯段的走线策略连续过渡。跨圈驾驶学习只对持续失误施加速度限制，瞬间侧滑仍由实时车辆控制处理；驾驶模型版本变更时重新学习走线与限制，保留历史圈速。
+相邻弯段的走线策略连续过渡。后台线程预先计算下一圈路径和速度，开启最佳走线时一并生成贴地的显示网格。过线时复用已就绪的结果，轮胎磨损或弯道策略有变化时更新相应计算。跨圈驾驶学习只对持续失误施加速度限制，瞬间侧滑由实时车辆控制处理。
 
-路线规划、车辆受力和可视化分别组织。`Cruise` 推进驾驶与计时，`Inspector` 管理场景和赛车装配，`CircuitSession` 统一拥有并释放赛道、走线和驾驶规划线程，`TrackSurface` 独立提供路面、路肩和维修区的接地查询。`CruiseSnapshot` 经 `TelemetryStore` 推送给局部读数组件，外层界面只响应比赛阶段等离散变化。隐藏的行车线延迟更新网格，收起遥测后保留历史但停止绘制波形；规划线程只回传驾驶方案，不再生成主线程会重复构建的网格。流场关闭时隐藏绘制并停止常规求解，缓冲区保留供再次开启使用。
+斯帕在同一组计时点比较预测和实跑表现。入弯速度相差至少 3 m/s 时，车手分开保存两种进弯条件的成绩，避免用出站后的慢速入弯评价连续飞驰圈。失误后缩小尝试幅度，连续三次干净通过后才重新考虑失败方案。本次整车物理更新会保留历史圈速，各站重新学习弯道策略和制动限速。
+
+路线规划、车辆受力和可视化分别组织。`Cruise` 推进驾驶与计时，`Inspector` 管理场景和赛车装配，`CircuitSession` 统一拥有并释放赛道、走线和驾驶规划线程，`TrackSurface` 独立提供路面、路肩、维修区和近侧缓冲区的接地查询。由 `TrackBarriers` 按位置和车身朝向检查附近障碍物。`CruiseSnapshot` 经 `TelemetryStore` 推送给局部读数组件，外层界面只响应比赛阶段等离散变化。隐藏的行车线延迟更新网格，收起遥测后保留历史但停止绘制波形；规划线程只回传驾驶方案，不再生成主线程会重复构建的网格。流场关闭时隐藏绘制并停止常规求解，缓冲区保留供再次开启使用。
 
 <a id="项目结构"></a>
 ## 📁 项目结构
@@ -169,10 +207,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -181,6 +223,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -203,10 +246,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2025-circuit-map-a3190afc.pdf
 │   │   │   │   ├── fia-2025-circuit-map.pdf
@@ -216,6 +263,7 @@ F1Lab/
 │   │   │   │   ├── fia-2025-event-notes-d2fc4a18.pdf
 │   │   │   │   ├── fia-2025-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -238,10 +286,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -249,6 +301,7 @@ F1Lab/
 │   │   │   ├── pit-lane/
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -271,10 +324,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -283,6 +340,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -305,10 +363,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -317,6 +379,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -339,10 +402,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2025-circuit-map.pdf
 │   │   │   │   ├── official-facts-2025.json
@@ -350,6 +417,7 @@ F1Lab/
 │   │   │   ├── pit-lane/
 │   │   │   │   ├── fia-2025-event-notes-v2.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -373,10 +441,14 @@ F1Lab/
 │   │   │   │   ├── station-overrides.json
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -385,6 +457,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -407,10 +480,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -419,6 +496,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -439,10 +517,14 @@ F1Lab/
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -451,6 +533,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -473,10 +556,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -485,6 +572,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -507,10 +595,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -519,6 +611,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -542,10 +635,14 @@ F1Lab/
 │   │   │   │   ├── station-overrides.json
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -553,6 +650,7 @@ F1Lab/
 │   │   │   ├── pit-lane/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -575,10 +673,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -587,6 +689,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -613,10 +716,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map-f540565b.pdf
 │   │   │   │   ├── fia-2026-circuit-map.pdf
@@ -626,6 +733,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -649,10 +757,14 @@ F1Lab/
 │   │   │   │   ├── station-overrides.json
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -661,6 +773,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -684,10 +797,14 @@ F1Lab/
 │   │   │   │   ├── station-overrides.json
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -696,6 +813,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -718,10 +836,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -729,6 +851,7 @@ F1Lab/
 │   │   │   ├── pit-lane/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -751,10 +874,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -763,6 +890,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -785,10 +913,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -797,6 +929,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -827,6 +960,8 @@ F1Lab/
 │   │   │   ├── layout/
 │   │   │   │   ├── LICENSE-layout.md
 │   │   │   │   ├── be-1925.geojson
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -835,6 +970,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── osm-way.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -871,10 +1007,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -883,6 +1023,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -906,10 +1047,14 @@ F1Lab/
 │   │   │   │   ├── station-overrides.json
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -917,6 +1062,7 @@ F1Lab/
 │   │   │   ├── pit-lane/
 │   │   │   │   ├── fia-2026-event-notes-v2.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -939,16 +1085,21 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2025-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── pit-lane/
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -971,10 +1122,14 @@ F1Lab/
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── timing-markers.json
 │   │   │   ├── elevation/
+│   │   │   │   ├── landscape.json
 │   │   │   │   ├── dem-anchors.json
 │   │   │   │   ├── source.json  # 年份、来源与文件校验值
 │   │   │   │   └── terrain.json
 │   │   │   ├── layout/
+│   │   │   │   ├── trackside-osm.json
+│   │   │   │   ├── road-control.json
+│   │   │   │   ├── runoff-osm.json
 │   │   │   │   ├── centerline.geojson
 │   │   │   │   ├── fia-2026-circuit-map.pdf
 │   │   │   │   ├── official-facts-2026.json
@@ -983,6 +1138,7 @@ F1Lab/
 │   │   │   │   ├── fia-2026-competition-visa.pdf
 │   │   │   │   ├── fia-2026-event-notes.pdf
 │   │   │   │   ├── fia-pit-index.json
+│   │   │   │   ├── pit-profile.json
 │   │   │   │   ├── map.json
 │   │   │   │   └── source.json  # 年份、来源与文件校验值
 │   │   │   ├── sessions/
@@ -1051,6 +1207,7 @@ F1Lab/
 │   │   │   ├── RibbonFrame.ts
 │   │   │   └── flow.worker.ts
 │   │   ├── camera/
+│   │   │   ├── CameraMotion.ts  # 镜头运动采样与场景深度编码
 │   │   │   ├── CameraOptics.ts  # 镜头调色、面罩遮挡与折射
 │   │   │   ├── HelmetMount.ts  # 座舱眼位锚定
 │   │   │   └── HelmetLook.ts  # 头盔鼠标转头、阻尼与总角度限位
@@ -1059,10 +1216,12 @@ F1Lab/
 │   │   │   └── TyreSmoke.ts
 │   │   ├── environment/
 │   │   │   ├── Daylight.ts  # 太阳光、天空反射、局部阴影与分辨率调节
-│   │   │   ├── Scenery.ts  # 环境装配、林带分区裁剪与资源释放
-│   │   │   ├── Landscape.ts  # 地形数据类型与 Spa 护墙、维修区采样
-│   │   │   ├── ardennes.worker.ts  # Spa 地形、林带与赛道防护设施
+│   │   │   ├── Scenery.ts  # 环境装配、边线与资源释放
+│   │   │   ├── Landscape.ts  # 赛道环境、护墙和维修区采样
+│   │   │   ├── RoadCut.ts  # 避让主赛道和维修区，保留跨线桥净空
+│   │   │   ├── landscape.worker.ts  # 异步生成地形、缓冲区和赛道防护设施
 │   │   │   ├── StartGantry.ts  # 发车架、五组红灯与预备面板
+│   │   │   ├── Facades.ts  # 远景建筑立面图集与贴片
 │   │   │   └── CircuitBuildings.ts  # 维修楼、看台与龙门架
 │   │   ├── pressure/
 │   │   │   ├── PressureMap.ts
@@ -1070,24 +1229,28 @@ F1Lab/
 │   │   ├── vehicle/
 │   │   │   ├── ActiveWings.ts
 │   │   │   ├── CameraHousing.ts
+│   │   │   ├── CarMotion.ts  # 车身、悬挂和车轮同步插值
 │   │   │   ├── MirrorGlare.ts
 │   │   │   ├── RearLight.ts
 │   │   │   ├── SteeringControls.ts  # 旋钮材质与独立刻度盘
 │   │   │   ├── SuspensionLinks.ts
 │   │   │   ├── TyreView.ts
 │   │   │   └── WheelEffects.ts
+│   │   ├── FrameBudget.ts  # 根据帧间隔调整场景分辨率
 │   │   └── Inspector.ts
 │   ├── simulation/
 │   │   ├── driving/
 │   │   │   ├── StartSequence.ts  # 发车灯序与反应计时
 │   │   │   ├── Cruise.ts
 │   │   │   ├── DriverMemory.ts
+│   │   │   ├── KerbLine.ts  # 斯帕走线优化与候选策略计时
 │   │   │   ├── LapLearning.ts
 │   │   │   ├── RacingLine.ts
 │   │   │   └── lap.worker.ts
 │   │   └── vehicle/
 │   │       ├── ActiveAero.ts
 │   │       ├── AeroPlatform.ts
+│   │       ├── Atmosphere.ts  # 赛道高程与标准大气密度
 │   │       ├── Gearbox.ts
 │   │       ├── LateralDynamics.ts
 │   │       ├── PlankContact.ts
@@ -1102,9 +1265,11 @@ F1Lab/
 │   │   ├── CircuitLoader.ts
 │   │   ├── CircuitRegistry.ts
 │   │   ├── CircuitSchema.ts
+│   │   ├── RoadSpline.ts
 │   │   ├── CircuitTrack.ts
 │   │   ├── DrivingProfile.ts
 │   │   ├── PitLane.ts
+│   │   ├── TrackBarriers.ts  # 近场护墙、固定设施和路牌碰撞
 │   │   └── TrackSurface.ts
 │   ├── ui/
 │   │   ├── controls/
@@ -1141,6 +1306,11 @@ F1Lab/
 │   ├── circuits/  # 跨赛道参考资料
 │   │   ├── archive-sources.py
 │   │   ├── index-source-documents.py
+│   │   ├── build-road.py
+│   │   ├── build-trackside.py
+│   │   ├── runoff.py  # 断面配准、地表分带和护墙间距
+│   │   ├── fetch-landscape.py
+│   │   ├── fetch-trackside.py
 │   │   ├── build-circuits.mjs
 │   │   ├── build-pace-benchmark.py
 │   │   ├── fetch-circuit-terrain.py
@@ -1181,6 +1351,8 @@ F1Lab/
 │   │   └── run-reference-lap.mjs
 │   ├── vehicle/
 │   │   ├── model.test.mjs
+│   │   ├── physics.test.mjs
+│   │   ├── physics.ts
 │   │   ├── tyre-controls.test.mjs
 │   │   ├── tyre-controls.ts
 │   │   ├── tyre-effects.test.mjs
@@ -1214,7 +1386,9 @@ F1Lab/
 
 车型原始资料和绑定位于 `vehicles/`，浏览器发布模型位于 `public/vehicles/`。`references/` 保存各站共同引用的完整上游数据及车辆动力学参考。
 
-中心线使用米制 Y 向上坐标，`s` 是闭合主赛道里程。每站文件包含高程、左右路宽、路肩断面、维修区路径与车位、弯号及连续弯组、分段计时点和主动翼区间。维修区 `points` 为接地后的驾驶中心线，`surfacePoints` 保留铺路中心线，两者共享赛道局部坐标。两条线分别用于行驶与接缝网格，避免反复贴地重建导致接缝漂移。
+中心线使用米制 Y 向上坐标，`s` 是闭合主赛道里程。每站文件包含高程、左右路宽、路肩断面、维修区路径与车位、弯号及连续弯组、分段计时点和主动翼区间。维修区 `surfacePoints` 给出快车道中心线，`points` 给出车辆驶入、驶离工作区车位的路线。维修道采样编号与主赛道里程分开，限速区长度按快车道三维弧长计算。小地图跟随车辆在维修道上的实际位置。装配时，两条路径按主赛道曲线对齐并线端点，随后根据路面三角形校正高度。亚斯码头的 `pitRamp` 覆盖下穿隧道两端的坡道，保留独立高程。
+
+[最佳走线](src/simulation/driving/RacingLine.ts)按当前圈已行驶距离绘制，出站圈从维修区起步，回场圈在车位结束。更新方案时复用网格和颜色缓冲区。隐藏走线后，再次开启时才绘制最新方案。
 
 <a id="开发与验证"></a>
 ## 🧪 开发与验证
@@ -1224,10 +1398,12 @@ F1Lab/
 | `npm run dev` | 启动本地开发服务 |
 | `npm run typecheck` | TypeScript 类型检查 |
 | `npm run build` | 类型检查与生产构建 |
-| `npm test` | 走线连续性、驾驶学习、模型完整性、流场边界、Cp 材质与 ERS 回收回归 |
+| `npm test` | [24 站维修区接地、隔墙净空与三种圈次的走线检查](tests/architecture/architecture.ts)，以及[轮胎力、悬架载荷、空力与能量收支](tests/vehicle/physics.ts)、驾驶、模型和流场回归 |
 | `npm run tracks:check` | 校验 24 站 Schema 与生成索引的一致性 |
 | `npm run tracks:build` | 校验独立赛道文件，生成目录与加载索引 |
-| `npm run test:reference` | 手动运行参考赛道整圈检查 |
+| `npm run test:reference` | 从斯帕维修区出发，检查出站、计时圈、回站、过线姿态连续性及每圈方向盘反向调整次数 |
+| `REFERENCE_LAPS=5 npm run test:reference` | 检查斯帕五个连续计时圈的合法性和圈速稳定性 |
+| `npm run test:reference -- --bus-stop` | 比较斯帕最后两个弯的走线、用时和轮胎越线幅度 |
 | `npm run test:circuits` | 手动运行全赛道进出站与跑圈检查 |
 
 日常修改执行类型检查、构建和基础测试即可。整圈测试单独保留，按需手动运行，不纳入基础检查。
@@ -1249,9 +1425,20 @@ npm run tracks:build -- --import path/to/circuit.json
 npm run tracks:check
 ```
 
-导入文件必须符合 `CircuitData`，并匹配 `circuits/catalog.json` 中注册的 ID 与目录名。构建会检查闭合里程采样、维修区路径、弯组覆盖、分段与直道区；不在运行时做格式转换或起终点补丁。原始下载资料存入对应赛道的 `sources/`，地形、地图注记和维修区道路抓取脚本继续用于更新来源。
+修改中心线或路肩时，先更新对应赛道的 `sources/layout/road-control.json`。其中 `straights` 用本地米数记录平面直线的起止里程，负起点表示跨越计时线。`pitXZ` 保留维修道在原始平面坐标系中的位置，重建时随新发车线方向重新配准。主赛道在已标定的直道之间平顺连接，保留弯心和进出站口。除 Spa 的独立双维修区外，其他 23 站按实际里程平滑维修道采样，并约束接入主赛道的两端。运行 `python3 scripts/circuits/build-road.py` 后再重建周边场景。使用 `python3 scripts/circuits/build-road.py --check` 可只读校验 24 站路面。
+
+维修区资料位于每站的 `sources/pit-lane/pit-profile.json`。门号按行驶顺序排列，换赛季时需与 FIA 维修区图一同复核车库朝向、车队分配及限速线位置。各站的资料年份、长度来源和估算范围见[维修区说明](docs/sources.md#全赛道维修区与路牌)和[逐站对照表](docs/sources.md#逐站地图匹配情况)。
+
+更新周边场景时先运行 `python3 scripts/circuits/build-trackside.py`，再运行 `npm run tracks:build`。脚本依赖 NumPy 和 SciPy，使用本地归档重建 24 站，保留 Spa 双维修区、彩色铺装及局部墙线。草地、砂石及护墙位置由 [断面脚本](scripts/circuits/runoff.py) 离线计算，比赛说明和估算范围见[逐站来源](docs/sources.md#全赛道环境与精度)。只读复核用 `python3 scripts/circuits/build-trackside.py --check`。补齐缺失地表资料时运行 `python3 scripts/circuits/fetch-trackside.py --surfaces`，只有追加 `--refresh` 才会覆盖已有的地图快照。重新下载地形还需 Pillow。
+
+导入文件必须符合 `CircuitData`，并匹配 `circuits/catalog.json` 中注册的 ID 与目录名。构建会检查闭合里程采样、维修区路径、弯组覆盖、分段与直道区。原始下载资料存入对应赛道的 `sources/`，地形、地图注记和维修区道路抓取脚本继续用于更新来源。
 
 ```text
+scripts/circuits/fetch-trackside.py       → circuits/<赛道>/sources/layout/trackside-osm.json
+scripts/circuits/fetch-trackside.py --surfaces → circuits/<赛道>/sources/layout/runoff-osm.json
+scripts/circuits/fetch-landscape.py       → circuits/<赛道>/sources/elevation/landscape.json
+scripts/circuits/build-road.py            → circuits/<赛道>/circuit.json
+scripts/circuits/build-trackside.py       → circuits/<赛道>/circuit.json
 scripts/circuits/build-circuits.mjs       → circuit-summaries.json、CircuitLoader.ts、CircuitRegistry.ts
 scripts/circuits/fetch-elevation.py  → circuits/<赛道>/sources/elevation/eudem25m.json
 scripts/circuits/fetch-circuit-terrain.py → circuits/<赛道>/sources/elevation/terrain.json

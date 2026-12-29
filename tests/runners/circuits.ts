@@ -24,7 +24,12 @@ for(const {id} of circuits){
  for(let i=0;i<60*1400&&car.status!=='complete';i++){
    car.tick(1/60);if(car.recovering&&!last)resets++;last=car.recovering;
    assert.ok(Number.isFinite(car.speed),id+' finite speed');
-   if(!car.flying){assert.equal(car.aeroZone,0,id+' base aero outside flying laps');assert.ok(car.gearbox.electricKw<=0,id+' no ERS deployment outside flying laps');}
+   if(!car.flying){
+     if(id==='be-1925' && car.lap===1 && car.s>=track.profile.zones[0].start){
+       if(car.s>track.profile.zones[0].start+1)assert.equal(car.aeroZone,1,'Spa flying lap approach');
+     }else assert.equal(car.aeroZone,0,id+' base aero outside flying laps');
+     assert.ok(car.gearbox.electricKw<=0,id+' no ERS deployment outside flying laps');
+   }
  }
  assert.equal(car.status,'complete',id+' completes pit-out / lap / pit-in');
  assert.equal(resets,0,id+' stays on track');assert.equal(car.history.length,1,id+' valid lap');

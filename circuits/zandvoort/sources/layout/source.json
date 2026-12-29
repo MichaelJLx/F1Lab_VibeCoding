@@ -35,6 +35,30 @@
       "retrieved": "2026-11-28",
       "sha256": "c5dc6a793675016747ae9d50ad6c10dddb557e0adfbd22d1a6d0948fb34dcfeb",
       "kind": "FIA official original"
+    },
+    {
+      "file": "road-control.json",
+      "year": null,
+      "url": "https://github.com/bacinger/f1-circuits",
+      "sha256": "e89768056dcc48d9dc1500ac1e75bacc103be547b2690ea34bdc58aeb334596f",
+      "kind": "Road and kerb controls, reviewed straight intervals in local metres and original pit registration where applicable",
+      "yearNote": "Local modelling input, not a survey. URL refers to the upstream geographic layout."
+    },
+    {
+      "file": "trackside-osm.json",
+      "url": "https://api.openstreetmap.org/api/0.6/map",
+      "sha256": "3210bc5cfb7bb6ee56c549982331b01b5696ae95d03fc29d3206dfa7a5a71f09",
+      "kind": "© OpenStreetMap contributors, ODbL 1.0. Selected ways in the circuit bounding box",
+      "year": null,
+      "yearNote": "Geographic snapshot, not a season-specific survey."
+    },
+    {
+      "file": "runoff-osm.json",
+      "url": "https://api.openstreetmap.org/api/0.6/map",
+      "sha256": "e75cf5cef41b589d971ae3fec3c1024fb6e8a14397b27c8221f0068559054ede",
+      "kind": "© OpenStreetMap contributors, ODbL 1.0. Raceway registration and trackside land cover",
+      "year": null,
+      "yearNote": "Geographic snapshot, not a season-specific survey."
     }
   ]
 }

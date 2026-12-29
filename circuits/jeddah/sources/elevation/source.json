@@ -26,6 +26,14 @@
       "sha256": "43c694c925589ebb71046a39f2cda0670a60d4e2a29c72a3a70cbb8ccfa7d67d",
       "kind": "Retained pre-existing evidence",
       "yearNote": "Original acquisition/version year not stated; not relabelled as 2026."
+    },
+    {
+      "file": "landscape.json",
+      "url": "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/11",
+      "sha256": "7351aa1284297da7cc556c7399553e8a23506096873047b86d8b16f89ccafbc7",
+      "kind": "Mapzen Terrarium, zoom 11, whole-metre elevations",
+      "year": null,
+      "yearNote": "Geographic snapshot, not a season-specific survey."
     }
   ]
 }

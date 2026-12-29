@@ -3,23 +3,27 @@ import {nominalGap,platformForces,frontStation,rearStation,staticRake,staticDrop
 /** Four contact patches and sprung-body heave/roll/pitch. SI, +X left, +Z forward.
  * Parameters are explicit engineering estimates, not team telemetry calibration.
  * Wheel displacement is relative to the local road tangent. */
-export const suspensionParameters={cgHeight:pivotHeight,rollInertia:210,pitchInertia:1100,frontTrack:1.60,rearTrack:1.55,frontSpring:154000,rearSpring:174000,compressionRatio:.78,reboundRatio:.94,frontAntiRoll:22000,rearAntiRoll:17000,travel:.040,bumpRate:550000,brakeFront:.57,loadExponent:.90};
+export const suspensionParameters={cgHeight:pivotHeight,rollInertia:210,pitchInertia:1100,frontTrack:1.542,rearTrack:1.466,unsprungMass:32,frontSpring:154000,rearSpring:174000,compressionRatio:.78,reboundRatio:.94,frontAntiRoll:22000,rearAntiRoll:17000,travel:.040,bumpRate:550000,brakeFront:.57,loadExponent:.90};
 export type Corner='FL'|'FR'|'RL'|'RR';
 export const corners:Corner[]=['FL','FR','RL','RR'];
+export function wheelX(key:Corner){
+ return (key[1]==='L'?.5:-.5)*(key[0]==='F'?suspensionParameters.frontTrack:suspensionParameters.rearTrack);
+}
 export function tyreCapacity(load:number,reference:number,mu:number){
  return mu*reference*Math.pow(Math.max(0,load)/reference,suspensionParameters.loadExponent);
 }
-export function aeroForces(speed:number,opening:number,heave=0,pitch=0){
- return platformForces(speed,opening,nominalGap.front+heave-frontStation*pitch,nominalGap.rear+heave-rearStation*pitch);
+export function aeroForces(speed:number,opening:number,heave=0,pitch=0,density=1.225){
+ return platformForces(speed,opening,nominalGap.front+heave-frontStation*pitch,nominalGap.rear+heave-rearStation*pitch,0,density);
 }
 export class Suspension {
  readonly plank=new PlankContact();
  get bodyPitch(){return staticRake+this.pitch;}
  get bodyHeight(){return pivotHeight-staticDrop+this.heave;}
- frontRoad=0;rearRoad=0;beta=0;
+ frontRoad=0;rearRoad=0;beta=0;density=1.225;sideForce=0;
  get frontGap(){return nominalGap.front+this.heave-frontStation*this.pitch-this.frontRoad;}
  get rearGap(){return nominalGap.rear+this.heave-rearStation*this.pitch-this.rearRoad;}
  roll=0;pitch=0;heave=0;rollRate=0;pitchRate=0;heaveRate=0;frontDownforce=0;downforce=0;drag=0;
+ looseDrag:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  surfaceGrip:Record<Corner,number>={FL:1,FR:1,RL:1,RR:1};
  ground:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  groundRate:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
@@ -30,7 +34,7 @@ export class Suspension {
  loads:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  travel:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  constructor(public mass:number,public a:number,public b:number){this.reset();}
- reset(){this.plank.reset();this.frontRoad=this.rearRoad=this.beta=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
+ reset(){this.plank.reset();this.frontRoad=this.rearRoad=this.beta=this.sideForce=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.looseDrag[k]=0;this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
  // Each rolling patch filters only its own elevation and vertical velocity.
  sampleRoad(key:Corner,height:number,dt:number){
    if(dt<=0)return;
@@ -45,13 +49,13 @@ export class Suspension {
  // Report stroke at the end of the step, in the same pose as the wheel rig.
  for(const key of corners){
    const front=key[0]==='F',z=front?this.a:-this.b;
-   const x=(key[1]==='L'?1:-1)*(front?suspensionParameters.frontTrack:suspensionParameters.rearTrack)/2;
+   const x=wheelX(key);
    this.travel[key]=this.hub[key]-this.heave-this.roll*x+this.pitch*z;
  }
  }
  private integrate(dt:number,speed:number,ax:number,ay:number,slope:number,verticalAcceleration:number,opening:number){
  const p=suspensionParameters,L=this.a+this.b,g=9.81*Math.cos(slope);
- const aero=platformForces(speed,opening,this.frontGap,this.rearGap,this.beta);this.downforce=aero.downforce;this.drag=aero.drag;
+ const aero=platformForces(speed,opening,this.frontGap,this.rearGap,this.beta,this.density);this.sideForce=aero.sideForce;this.downforce=aero.downforce;this.drag=aero.drag;
  this.frontDownforce=aero.frontDownforce;
  // Torsion resists differential wheel travel. Equal bump at both wheels
  // produces no bar force; left and right reactions always cancel in heave.
@@ -59,11 +63,11 @@ export class Suspension {
  const twistRear=(this.hub.RL-this.hub.RR)/p.rearTrack-this.roll;
  let vertical=0,rollMoment=0,pitchMoment=0;
  for(const key of corners){
- const front=key[0]==='F',x=(key[1]==='L'?1:-1)*(front?p.frontTrack:p.rearTrack)/2,z=front?this.a:-this.b;
+ const front=key[0]==='F',x=wheelX(key),z=front?this.a:-this.b;
  const compression=this.hub[key]-this.heave-this.roll*x+this.pitch*z,rate=this.hubRate[key]-this.heaveRate-this.rollRate*x+this.pitchRate*z;
  const spring=front?p.frontSpring:p.rearSpring,arb=front?p.frontAntiRoll:p.rearAntiRoll;
  // Critical damping per supported corner mass (PhysX Vehicles, suspension tuning).
- const cornerMass=this.mass*(front?this.b:this.a)/(2*L);
+ const cornerMass=this.mass*(front?this.b:this.a)/(2*L)-p.unsprungMass;
  const damper=2*(rate>=0?p.compressionRatio:p.reboundRatio)*Math.sqrt(spring*cornerMass);
  const bump=p.bumpRate*Math.sign(compression)*Math.pow(Math.max(0,Math.abs(compression)-.72*p.travel),1.2);
  // Digressive damping: retain body control at low shaft speed while letting
@@ -74,7 +78,7 @@ export class Suspension {
  const base=this.mass*g*(front?this.b:this.a)/L/2;
  // Incremental tyre and suspension forces around the static equilibrium.
  const tyreForce=Math.max(-base,850000*(this.ground[key]-this.runout[key]-this.hub[key])+2400*(this.groundRate[key]-this.runoutRate[key]-this.hubRate[key]));
- this.hubRate[key]+=dt*((tyreForce-extra)/32-verticalAcceleration);
+ this.hubRate[key]+=dt*((tyreForce-extra)/p.unsprungMass-verticalAcceleration);
  this.hub[key]+=dt*this.hubRate[key];
  this.loads[key]=base+tyreForce;
  const reaction=extra;
@@ -97,7 +101,10 @@ export class Suspension {
    vertical+=support;rollMoment+=x*support;pitchMoment-=z*support;
  }
  // Aero force applied at its front/rear balance; gravity along slope participates in pitch transfer.
- this.heaveRate+=dt*((vertical-this.downforce)/this.mass-verticalAcceleration);
+ // mass already includes all four hubs. Charging vertical acceleration
+ // to them again overestimated tyre loads through compressions and crests.
+ const sprungMass=this.mass-4*p.unsprungMass;
+ this.heaveRate+=dt*((vertical-this.downforce)/sprungMass-verticalAcceleration);
  this.rollRate+=dt*(rollMoment+this.mass*ay*p.cgHeight)/p.rollInertia;
  this.pitchRate+=dt*(pitchMoment-this.mass*(ax+9.81*Math.sin(slope))*p.cgHeight+this.frontDownforce*this.a-(this.downforce-this.frontDownforce)*this.b)/p.pitchInertia;
  // Limit sprung-body movement to suspension travel and stop velocity into a stop.

@@ -8,7 +8,7 @@ import {RacingLine} from '../../src/simulation/driving/RacingLine';
 import {corners} from '../../src/simulation/vehicle/Suspension';
 
 // Same station, battery, tyres, speed and steering state for all three runs.
-Object.assign(globalThis,{document:{createElement:()=>({getContext:()=>({fillRect(){},fillText(){}})})}});
+Object.assign(globalThis,{document:{createElement:()=>({getContext:()=>({fillRect(){},fillText(){},beginPath(){},arc(){},stroke(){},strokeRect(){}})})}});
 const track=new CircuitTrack(circuit);
 for(const [name,t18,t19] of [['参考线',0,0],['T18 内切',1,0],['优先 T19 出口',0,1]] as const){
  const car=new Cruise(track,new RacingLine(track));
@@ -19,7 +19,7 @@ for(const [name,t18,t19] of [['参考线',0,0],['T18 内切',1,0],['优先 T19 �
    const t=car.dynamics.tyres[key];t.omega=car.speed/t.radius;
    car.contactCenters[key]=new Vector3((key[1]==='L'?1:-1)*.76,0,key[0]==='F'?1.69:-1.69);
  }
- let time=0,minimumLoad=Infinity,minSpeed=Infinity,outside=false,full=0;
+ let time=0,minimumLoad=Infinity,minSpeed=Infinity,overLine=0,full=0;
  while(car.s<6900 && time<40){
    const previous=car.s;
    car.tick(1/60);
@@ -30,11 +30,13 @@ for(const [name,t18,t19] of [['参考线',0,0],['T18 内切',1,0],['优先 T19 �
      const local=car.contactCenters[k]!,section=track.pose(car.s+local.z);
      const offset=local.clone().applyQuaternion(pose.quaternion).add(pose.position).sub(section.position)
        .dot(new Vector3(1,0,0).applyQuaternion(section.quaternion));
-     outside ||= Math.abs(offset)+(k[0]==='F'?.15:.19)>track.width(car.s+local.z,offset);
+     overLine=Math.max(overLine,Math.abs(offset)+(k[0]==='F'?.15:.19)-track.width(car.s+local.z,offset));
    }
    minSpeed=Math.min(minSpeed,car.speed);
    if(car.s>6637 && !full && car.gearbox.throttle>=.99)full=car.s;
  }
  assert.ok(car.s>=6900);
- console.log(name,{seconds:+time.toFixed(3),minimumKmh:+(3.6*minSpeed).toFixed(1),fullThrottleM:Math.round(full),minimumLoadN:Math.round(minimumLoad),outside});
+ assert.equal(car.invalidLap,false,'Bus Stop must remain inside track limits');
+ console.log(name,{seconds:+time.toFixed(3),minimumKmh:+(3.6*minSpeed).toFixed(1),fullThrottleM:Math.round(full),minimumLoadN:Math.round(minimumLoad),tyreOverLineCm:Math.round(overLine*100)});
+ car.dispose();car.line.dispose();
 }

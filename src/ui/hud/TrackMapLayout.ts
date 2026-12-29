@@ -1,3 +1,4 @@
+import {outlineNodes} from '../../tracks/CircuitSchema';
 import type {CircuitTrack} from '../../tracks/CircuitTrack';
 export function mapGeometry(track:CircuitTrack){
 const nodes=track.layout.nodes;
@@ -7,7 +8,7 @@ const splits=track.profile.splits;
 const xs=nodes.map(n=>n.x),ys=nodes.map(n=>-n.z);
 const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
 const scale=Math.min(236/(maxX-minX),160/(maxY-minY));
-const xy=(n:(typeof nodes)[number])=>[150+(n.x-(minX+maxX)/2)*scale,110+(-n.z-(minY+maxY)/2)*scale];
+const xy=(n:{x:number;z:number})=>[150+(n.x-(minX+maxX)/2)*scale,110+(-n.z-(minY+maxY)/2)*scale];
 function at(station:number){
  const s=((station%length)+length)%length;
  let low=0,high=nodes.length-1;
@@ -15,11 +16,21 @@ function at(station:number){
  const a=nodes[low],b=nodes[(low+1)%nodes.length],t=(s-a.s)/Math.max(.001,(b.s||length)-a.s);
  const pa=xy(a),pb=xy(b);return [pa[0]+(pb[0]-pa[0])*t,pa[1]+(pb[1]-pa[1])*t];
 }
+// Undo the grid frame for the separate pit route. Its station clock has
+// no direct relationship to the position on the home straight.
+const project=({x,z}:{x:number;z:number})=>xy({
+ x:track.spawn.x+x*track.startLeft.x+z*track.startForward.x,
+ z:track.spawn.z+x*track.startLeft.z+z*track.startForward.z,
+});
+const atPit=(s:number)=>project(track.pit.point(s));
+const pitRoad=track.pit.surfaceCenters.filter((_,i)=>i%4===0).map(project);
+const pitOutline=pitRoad.map(p=>p.join(',')).join(' ');
 const gates=[0,...splits,length];
-const paths=gates.slice(1).map((end,i)=>[at(gates[i]),...nodes.filter((n,j)=>n.s>gates[i] && n.s<end && j%3===0).map(xy),at(end)].map(p=>p.join(',')).join(' '));
-const outline=nodes.filter((_,i)=>i%3===0).map(xy).concat([xy(nodes[0])]).map(p=>p.join(',')).join(' ');
+const visible=outlineNodes(nodes);
+const paths=gates.slice(1).map((end,i)=>[at(gates[i]),...visible.filter(n=>n.s>gates[i] && n.s<end).map(xy),at(end)].map(p=>p.join(',')).join(' '));
+const outline=visible.map(xy).concat([xy(nodes[0])]).map(p=>p.join(',')).join(' ');
 const occupied:{x:number;y:number;w:number}[]=[];
-const road=nodes.filter((_,i)=>i%3===0).map(xy);
+const road=visible.map(xy).concat(pitRoad);
 const keyTurns=turns.map((s,i)=>{
  const p=at(s),a=at(s-12),b=at(s+12),dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy)||1;
  let nx=-dy/len,ny=dx/len;if(nx*(p[0]-150)+ny*(p[1]-110)<0){nx=-nx;ny=-ny;}
@@ -35,5 +46,5 @@ const keyTurns=turns.map((s,i)=>{
  occupied.push({...best,w});return {i,p,label:[best.x,best.y]};
 });
 const start=at(0),startAhead=at(10),startAngle=Math.atan2(startAhead[1]-start[1],startAhead[0]-start[0])*180/Math.PI;
-return {at,paths,outline,keyTurns,start,startAngle,turns};
+return {at,atPit,pitOutline,paths,outline,keyTurns,start,startAngle,turns};
 }

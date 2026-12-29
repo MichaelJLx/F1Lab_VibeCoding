@@ -23,18 +23,22 @@ const [review,setReview]=useState(false),[historyOpen,setHistoryOpen]=useState(f
 useEffect(()=>{if(!historyOpen)return;const close=(e:KeyboardEvent)=>{if(e.key==='Escape')setHistoryOpen(false);};window.addEventListener('keydown',close);return()=>window.removeEventListener('keydown',close);},[historyOpen]);
 const [pressureUnit,setPressureUnit]=useState<PressureUnit>('PSI'),[compound,setCompound]=useState<TyreCompound>('soft');
 const [energyUse,setEnergyUse]=useState(false),[tyreWear,setTyreWear]=useState(false);
-const [collapsed,setCollapsed]=useState(false),[boards,setBoards]=useState(true);
+const [collapsed,setCollapsed]=useState(false);
 const [pressure,setPressure]=useState(false);
 const [flowVisible,setFlowVisible]=useState(false);
 const [aeroVisible,setAeroVisible]=useState(false);
 
-useEffect(()=>{if(engine.current){engine.current.cruise.energyEnabled=energyUse;engine.current.cruise.wearEnabled=tyreWear;}},[energyUse,tyreWear,circuitId]);
+useEffect(()=>{
+ const e=engine.current;
+ if(!e)return;
+ e.cruise.energyEnabled=energyUse;e.cruise.wearEnabled=tyreWear;
+ e.onCruise(e.cruise.snapshot());
+},[energyUse,tyreWear,circuitId]);
 
 useEffect(()=>{if(engine.current){engine.current.cruise.limitKmh=cruiseLimit===-1?Infinity:cruiseLimit;engine.current.cruise.pace=cruiseLimit===-1?.94:1;}},[cruiseLimit,circuitId]);
 const circuit=circuits.find(c=>c.id===circuitId)!;
 const track=engine.current?.track,turnNames=track?.profile.turnNames??[];
 useEffect(()=>{engine.current?.line.setVisible(lineVisible);},[lineVisible,ready,circuitId]);
-useEffect(()=>{engine.current?.setTrackSigns(boards);},[boards,circuitId,ready]);
 async function chooseCircuit(id:string){
  const request=++selection.current;
  try{const data=await loadCircuit(id);if(request!==selection.current)return;circuitData.current=data;
@@ -105,13 +109,12 @@ return <main className={`telemetry-hud console-layout${collapsed?' console-colla
  }}/>
 {starting&&engine.current?<GridStart engine={engine.current} onFault={()=>setCollapsed(false)}
  onLaunch={ms=>{setStarting(false);setReaction(Math.round(ms));}}/> :
-<span>{cruise.phase==='timed'&&!cruise.invalidLap&&cruise.aeroZone?'直道模式':'基础模式'}</span>}</h2>
+<span>{cruise.aeroZone?'直道模式':'基础模式'}</span>}</h2>
 <Segments label="驾驶节奏" value={String(cruiseLimit)} options={[["Infinity","极限推进"],["-1","稳健节奏"],["120","巡航 120"],["60","巡航 60"]]} change={v=>setCruiseLimit(+v)} disabled={!ready}/>
 <div className="console-grid"><Toggle on={flowVisible} disabled={!ready} change={()=>{engine.current?.setAirflow(!flowVisible);setFlowVisible(!flowVisible);}}>空气流场</Toggle><Toggle on={pressure} disabled={!ready} change={()=>{engine.current?.setPressure(!pressure);setPressure(!pressure);}}>压力系数</Toggle><Toggle on={aeroVisible} change={()=>setAeroVisible(v=>!v)}>空力读数</Toggle><Toggle on={wingPreview} disabled={!ready||starting||cruise.status!=='idle'} change={()=>{if(engine.current)engine.current.gridWingPreview=!wingPreview;setWingPreview(!wingPreview);}}>主动翼展开</Toggle></div></section>
 <section className="console-zone aids-zone" aria-label="视图辅助"><h2>视图辅助</h2><div className="aids-grid">
-<Toggle on={lineVisible} disabled={!ready} change={()=>setLineVisible(v=>!v)}>最佳走线</Toggle><Toggle on={boards} change={()=>setBoards(v=>!v)}>赛道提示牌</Toggle><Toggle on={wire} change={()=>toggle('wire')}>结构视图</Toggle><Toggle on={rotate} change={()=>toggle('rotate')}>环绕</Toggle>
-</div>
-<Segments label="观察方向" value={view} options={[["bottom","车底"],["side","侧面"],["top","顶部"],["front","车头"],["rear","车尾"]]} change={camera} disabled={!ready}/></section>
+<Toggle on={lineVisible} disabled={!ready} change={()=>setLineVisible(v=>!v)}>最佳走线</Toggle><Toggle on={wire} change={()=>toggle('wire')}>结构视图</Toggle><Toggle on={rotate} change={()=>toggle('rotate')}>环绕</Toggle>
+</div></section>
 <section className="console-zone timing-zone" aria-label="圈速遥测"><h2>圈速遥测 <span>{!ready?'加载中':statusLabel}</span></h2>
 <LiveTiming store={telemetry} stage={stage}/>
 <div className="timing-actions">{reaction!==undefined&&<small>反应 {reaction} ms</small>}<button disabled={starting} aria-haspopup="dialog" onClick={()=>setHistoryOpen(true)}>圈速榜 ↗</button>{(engine.current?.cruise.reviews.length??0)>0&&<button onClick={()=>{if(cruise.status==='running')engine.current?.toggleCruise();setReview(true);}}>过弯回放</button>}{cruise.report&&<small title={`${turnNames[cruise.report.i]??'T'+(cruise.report.i+1)} · 出弯 ${cruise.report.exitDelta?.toFixed(0)??'—'} km/h`}>T{cruise.report.i+1} {cruise.report.delta===undefined?'—':(cruise.report.delta>=0?'+':'')+cruise.report.delta.toFixed(2)+' s'}</small>}</div></section>

@@ -100,8 +100,7 @@ export class StartGantry {
  constructor(track:CircuitTrack,sun=new T.Vector3(0,1,0)){
    const {lenses,glow}=signalLenses(this.lit,sun);
    this.glow=glow;glow.visible=false;
-   // The Spa start bridge is already part of the circuit buildings.
-   const bridge=track.id==='be-1925';
+   // The surrounding buildings include the start bridge on every circuit.
    const station=track.layout.grid.s+gantryLead;
    const offset=-Math.sign(track.gridOffset())*1.85;
    const root=new T.Group(),pose=track.pose(station);
@@ -110,11 +109,6 @@ export class StartGantry {
    this.centre.copy(track.point(station,offset));this.centre.y=pose.position.y+5.47;
    root.rotation.y=Math.atan2(pose.forward.x,pose.forward.z);
    const boxes:number[][]=[];
-   if(!bridge){
-     const left=track.width(station)+1.2,right=track.width(station,-1)+1.2;
-     for(const x of [left,-right])boxes.push([x,3,0,.26,7,.38]);
-     boxes.push([(left-right)/2,6.3,0,left+right+.26,.62,.45]);
-   }
    const matrix=new T.Matrix4(),box=new T.BoxGeometry();
    const metal=new T.MeshStandardMaterial({color:0x14181c,roughness:.56,side:T.DoubleSide});
    const hoods=new T.InstancedMesh(

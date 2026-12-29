@@ -10,7 +10,7 @@ const arc=(r:number,start:number,end:number)=>{
  const a=point(r,start),b=point(r,end);
  return `M ${a.join(' ')} A ${r} ${r} 0 ${Math.abs(end-start)>180?1:0} ${end>start?1:0} ${b.join(' ')}`;
 };
-const speedPath=arc(131,-130,130),throttlePath=arc(100,-125,-15),brakePath=arc(100,125,15);
+const speedPath=arc(131,-130,130),brakePath=arc(100,-125,-15),throttlePath=arc(100,125,15);
 const finite=(n:number|undefined,fallback=0)=>Number.isFinite(n)?n!:fallback;
 const clamp=(n:number)=>Math.max(0,Math.min(1,n));
 
@@ -29,8 +29,8 @@ export function BroadcastDial({data}:{data:CruiseSnapshot}){
        <stop offset="0" stopColor="#12161a" stopOpacity=".55"/>
        <stop offset="1" stopColor="#12161a" stopOpacity=".35"/>
      </radialGradient>
-     <path id={`${id}-throttle`} d={throttlePath}/>
-     <path id={`${id}-brake`} d={arc(100,15,125)}/>
+     <path id={`${id}-throttle`} d={arc(100,15,125)}/>
+     <path id={`${id}-brake`} d={brakePath}/>
    </defs>
    <circle cx="160" cy="160" r="148" fill={`url(#${id}-disc)`}/>
    <g fill="none" strokeLinecap="round" strokeWidth="26">
