@@ -6,9 +6,38 @@
 
 赛车检视 · 自主驾驶 · 走线寻优 · 空气动力学 · 实时遥测
 
-[快速开始](#快速开始) · [功能与进度](#功能与进度) · [技术架构](#技术架构) · [项目结构](#项目结构) · [开发与验证](#开发与验证)
+[实机画面](#实机画面) · [快速开始](#快速开始) · [功能与进度](#功能与进度) · [技术架构](#技术架构) · [项目结构](#项目结构) · [开发与验证](#开发与验证)
 
 </div>
+
+## 实机画面
+
+[![RB22 座舱特写。透过 Halo 可以看到白衣车手、肩带和握住方向盘的双手](outputs/2026-12-30_11_README实机截图/cockpit.jpg)](outputs/2026-12-30_11_README实机截图/cockpit.jpg)
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="outputs/2026-12-30_11_README实机截图/spa-rain.jpg"><img src="outputs/2026-12-30_11_README实机截图/spa-rain.jpg" alt="大雨中驶向 Eau Rouge，尾翼警示灯亮起，后轮卷起水雾"></a>
+      <br><b>斯帕 · 雨天追车</b>
+    </td>
+    <td width="50%" align="center">
+      <a href="outputs/2026-12-30_11_README实机截图/monaco-helmet.jpg"><img src="outputs/2026-12-30_11_README实机截图/monaco-helmet.jpg" alt="从车手头盔内看向摩纳哥隧道右弯，方向盘显示 5 挡、192 km/h"></a>
+      <br><b>摩纳哥 · 隧道内的头盔视角</b>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="outputs/2026-12-30_11_README实机截图/spa-raidillon.jpg"><img src="outputs/2026-12-30_11_README实机截图/spa-raidillon.jpg" alt="低机位迎拍赛车登上 Raidillon，后方可见山谷、林带和红黄路肩"></a>
+      <br><b>斯帕 · Raidillon 坡顶</b>
+    </td>
+    <td width="50%" align="center">
+      <a href="outputs/2026-12-30_11_README实机截图/spa-telemetry.jpg"><img src="outputs/2026-12-30_11_README实机截图/spa-telemetry.jpg" alt="斯帕高速行驶中的空气流场、前后轴下压力、四轮状态和最近 400 米车速与踏板曲线"></a>
+      <br><b>270 km/h · 空气流场与实时遥测</b>
+    </td>
+  </tr>
+</table>
+
+以上画面均截自浏览器中的模拟器。座舱和外景使用自定义机位，点击图片可查看 1920 × 1080 原图。
 
 ## 模型、开放数据与第三方署名
 
@@ -65,6 +94,7 @@ npm run dev
 
 | 任务标识 | 主题 | 状态 | 更新日期 | 当前实现 |
 | --- | --- | --- | --- | --- |
+| 2026-12-30_11_README实机截图 | 座舱、雨天追车、隧道、坡顶与实时遥测 | 已完成 | 2026-12-30 | [实机画面](#实机画面) · [五张原图](outputs/2026-12-30_11_README实机截图/) |
 | 2026-12-30_10_车手联动与平台优化 | 白衣车手、腕部动作、隧道朝向与渲染开销 | 已完成 | 2026-12-30 | [同帧对照与声音方案](outputs/2026-12-30_10_车手联动与平台优化/车手与隧道实测.html) · [头盔视角实机](outputs/2026-12-30_10_车手联动与平台优化/头盔视角实机.jpg) · [车手动作](src/scene/vehicle/Driver.ts) |
 | 2026-12-30_09_全赛道环境与雨天光学 | 24 站环境、雨天水珠散射与转播避让 | 已完成 | 2026-12-30 | [全赛道环境实测](outputs/2026-12-30_09_全赛道环境与雨天光学/全赛道环境实测.html) · [镜片散射](src/scene/camera/WetOptics.ts) · [转播机位](src/scene/camera/Broadcast.ts) |
 | 2026-12-30_08_斯帕光照与环境 | 斯帕光照、柏油和路肩磨耗、林带、维修楼与头盔镜片 | 已完成 | 2026-12-30 | [斯帕阶段对照与驾驶短测（历史版本）](outputs/2026-12-30_08_斯帕光照与环境/斯帕环境对比.html) · [场景光照](src/scene/environment/SpaLight.ts) · [镜片](src/scene/camera/CameraOptics.ts) |
