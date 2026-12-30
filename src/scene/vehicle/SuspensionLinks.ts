@@ -148,7 +148,15 @@ export function bindSuspensionLinks(chassis:T.Group,wheels:Record<string,Hub>){
        positions[at]=px;positions[at+1]=py;positions[at+2]=pz;
        const n=link.upright?rotation.elements:bone.normal.elements;
        const a=data[j+3],b=data[j+4],c=data[j+5];
-       const nx=n[0]*a+n[3]*b+n[6]*c,ny=n[1]*a+n[4]*b+n[7]*c,nz=n[2]*a+n[5]*b+n[8]*c;
+       // Match the position weights at both sockets, including upright steer.
+       let nx=n[0]*a+n[3]*b+n[6]*c,ny=n[1]*a+n[4]*b+n[7]*c,nz=n[2]*a+n[5]*b+n[8]*c;
+       if(arm!==1){nx=a+(nx-a)*arm;ny=b+(ny-b)*arm;nz=c+(nz-c)*arm;}
+       if(joint!==0){
+         const r=rotation.elements;
+         nx+=(r[0]*a+r[3]*b+r[6]*c-nx)*joint;
+         ny+=(r[1]*a+r[4]*b+r[7]*c-ny)*joint;
+         nz+=(r[2]*a+r[5]*b+r[8]*c-nz)*joint;
+       }
        const length=Math.sqrt(nx*nx+ny*ny+nz*nz)||1;
        normals[at]=nx/length;normals[at+1]=ny/length;normals[at+2]=nz/length;
      }

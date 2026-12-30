@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Tyre} from '../../src/simulation/vehicle/Tyre';
 import {nominalGap} from '../../src/simulation/vehicle/AeroPlatform';
-import {Suspension} from '../../src/simulation/vehicle/Suspension';
+import {corners,Suspension} from '../../src/simulation/vehicle/Suspension';
 import {TyreSmoke,sprayFlux} from '../../src/scene/effects/TyreSmoke';
 import {SkidSparks} from '../../src/scene/effects/SkidSparks';
 import * as T from 'three';
@@ -32,6 +32,25 @@ test('independent bump and flat-spot runout move their own hubs; heavy braking l
  s.reset();for(let i=0;i<240;i++)s.step(1/240,65,-35,0,0);
  assert.ok(s.loads.FL+s.loads.FR>s.loads.RL+s.loads.RR);
  assert.ok([s.heave,s.pitch,...Object.values(s.loads)].every(Number.isFinite));
+});
+test('a short single-wheel kerb at racing speed uses more stroke than chassis motion',()=>{
+ const dt=1/240;
+ for(const speed of [45,75]){
+   const suspension=new Suspension(800,1.75,1.636);
+   for(let i=0;i<270;i++)suspension.step(dt,speed,0,0,0);
+   const preload=suspension.travel.FL,level=suspension.heave;
+   let travel=0,lift=0,extension=0;
+   for(let i=0;i<200;i++){
+     for(const k of corners)suspension.sampleRoad(k,k==='FL'&&i<10?.028:0,dt,speed);
+     suspension.step(dt,speed,0,0,0);
+     travel=Math.max(travel,suspension.travel.FL-preload);
+     extension=Math.min(extension,suspension.travel.FL-preload);
+     lift=Math.max(lift,Math.abs(suspension.heave-level));
+     assert.ok(corners.every(k=>suspension.loads[k]>=0&&Math.abs(suspension.travel[k])<.052));
+   }
+   assert.ok(travel>.017&&travel>1.8*lift&&extension<-.003);
+   assert.ok(Math.abs(suspension.travel.FL-preload)<.001);
+ }
 });
 test('loaded rolling tyres pump more spray than a locked wheel, with no spray at rest',()=>{
  const t=new Tyre(.35);
@@ -68,6 +87,43 @@ test('smoke and wet spray share a bounded pool, unloaded wheels emit no spray',(
  cruise.status='idle';
  smoke.update(1/30,cruise,wheels,car,1);
  assert.equal((smoke.mesh.geometry as T.InstancedBufferGeometry).instanceCount,0);
+});
+
+test('the rear wake rises with speed and the diffuser needs loaded rear contact patches',()=>{
+ function wake(speed:number,rear:boolean){
+   const car=new T.Group(),smoke=new TyreSmoke(1.25);
+   car.scale.setScalar(1.25);
+   const wheels=Object.fromEntries(corners.map(k=>{
+     const pivot=new T.Group();
+     pivot.position.set(k[1]==='L'?.75:-.75,.35,k[0]==='F'?1.7:-1.7);
+     car.add(pivot);return [k,{pivot,radius:.35}];
+   }));
+   const tyres=Object.fromEntries(corners.map(k=>{
+     const t=new Tyre(.35);t.omega=speed/.35;t.compound='wet';return [k,t];
+   }));
+   const loads={FL:1900,FR:1900,RL:rear?1900:0,RR:rear?1900:0};
+   const cruise={speed,status:'running',weather:{water:1.15},track:{getSurfaceHeightAt:()=>0},dynamics:{tyres,suspension:{loads}}} as any;
+   const geometry=smoke.mesh.geometry as T.InstancedBufferGeometry,centres=geometry.getAttribute('center');
+   for(let i=0;i<90;i++){
+     car.position.z+=speed*1.25/60;
+     smoke.update(1/60,cruise,wheels,car,1.25,1);
+     assert.ok(geometry.instanceCount<=256);
+   }
+   let floor=false,height=0;
+   for(let i=0;i<geometry.instanceCount;i++){
+     if(Math.abs(centres.getX(i))<.01)floor=true;
+     height=Math.max(height,centres.getY(i));
+   }
+   assert.equal(floor,rear);
+   cruise.status='paused';
+   const before=centres.array.slice();
+   smoke.update(1/20,cruise,wheels,car,1.25,1);
+   assert.deepEqual(centres.array,before);
+   geometry.dispose();(smoke.mesh.material as T.Material).dispose();
+   return height;
+ }
+ assert.ok(wake(75,true)>wake(24,true)+.7);
+ wake(61,false);
 });
 
 test('each suspension responds to its own kerb and rebounds, with shared pitch and roll',()=>{

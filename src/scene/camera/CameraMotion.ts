@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {exposureSeconds} from './Exposure';
 import type {CircuitLight} from '../environment/SpaLight';
 import {TrackMaterials} from '../environment/TrackMaterials';
 import {SurfaceMaterial} from '../../tracks/SurfaceMaterial';
@@ -87,9 +88,8 @@ export class CameraMotion {
    // Fixed exposure in simulation seconds, independent of refresh rate.
    // Open up progressively at race pace, keeping slow pit manoeuvres legible.
    const pace=T.MathUtils.smoothstep(speed,10,75);
-   const shutter=T.MathUtils.lerp(1/160,cockpit?1/64:1/85,pace);
    this.streakLimit.value=T.MathUtils.lerp(.004,cockpit?.046:.034,pace);
-   const gain=shutter*T.MathUtils.smoothstep(speed,3,18)/dt;
+   const gain=exposureSeconds(speed,cockpit)/dt;
    this.translation.multiplyScalar(gain);
    this.rotation.set(this.turn.x,this.turn.y,this.turn.z).multiplyScalar(2*Math.sign(this.turn.w)*gain);
  }

@@ -10,7 +10,7 @@ const varyings='varying vec3 skinPoint,skinNormal;\n';
 const shader=varyings+`
  uniform mat3 normalMatrix;
  uniform vec4 wheelSoil;
- uniform vec3 skinFlow,skinRain;
+ uniform vec3 skinFlow,skinRain,skinDrift;
  uniform float skinWater,skinTime,skinSoil;
  vec3 skinHash(vec3 p){
    p=fract(p*vec3(.1031,.1030,.0973));
@@ -33,8 +33,8 @@ const finish=`
    diffuseColor.rgb*=1.-.12*film;
    roughnessFactor=mix(roughnessFactor,.155,film*.78);
    if(detail>0. && film>.005){
-     // A 3D jittered lattice intersected by the panel. The centres stay
-     // pinned. Shear elongates each cap and shortens its residence time.
+     // Small pinned beads and a separate mobile film share the panel
+     // normal. The latter follows accumulated displacement, not time * speed.
      vec3 grid=p*63.;
      vec3 seed=skinHash(floor(grid));
      vec3 q=fract(grid)-.24-.52*seed;
@@ -47,17 +47,40 @@ const finish=`
      float r=length(q);
      float aa=max(.024,pixel*31.);
      float cap=wet*smoothstep(0.,.05,life)*(1.-smoothstep(size-aa,size+aa,r));
+     vec3 slope=(q-n*dot(q,n))/max(.075,size);
+     float edge=smoothstep(.45,1.,r/max(.045,size));
+     float shear=smoothstep(.045,.63,length(flow));
+     if(shear>.001){
+       // Follow the longitudinal section on both horizontal and vertical
+       // panels. Each 96 mm reach has a moving head and a thinning tail.
+       bool top=abs(n.y)>abs(n.x);
+       vec2 xz=top?p.xz:p.yz;
+       vec2 displacement=top?skinDrift.xz:skinDrift.yz;
+       vec2 cells=(xz-displacement)*vec2(66.,10.);
+       vec3 grain=skinHash(vec3(mod(floor(cells),256.),top?3.:19.));
+       vec2 d=fract(cells)-vec2(.27+.46*grain.x,.18+.25*grain.y);
+       float lengthWet=(.16+.39*grain.z)*shear;
+       float tail=clamp(d.y,0.,lengthWet);
+       d.x+=tail*(.14*sin(19.*tail+grain.z*6.)-clamp((top?flow.x:flow.y)*4.,-.42,.42));
+       vec2 delta=vec2(d.x,(d.y-tail)*6.6);
+       float trailSize=(.095+.091*grain.y)*mix(1.,.33,smoothstep(0.,.095,tail));
+       float dist=length(delta);
+       float trail=wet*shear*(1.-smoothstep(lengthWet*.65,lengthWet+.001,tail))*
+           (1.-smoothstep(trailSize-aa,trailSize+aa,dist));
+       vec3 side=top?vec3(delta.x,0.,delta.y):vec3(0.,delta.x,delta.y);
+       slope=mix(slope,(side-n*dot(n,side))/max(.04,trailSize),trail);
+       edge=mix(edge,smoothstep(.25,1.,dist/max(.04,trailSize)),trail);
+       cap=max(cap*(1.-.52*shear),trail);
+     }
      if(cap>.001){
-       vec3 slope=(q-n*dot(q,n))/max(.075,size);
        vec3 perturb=normalize(normalMatrix*slope+normal*.85);
        normal=normalize(mix(normal,perturb,cap));
-       float edge=smoothstep(.45,1.,r/max(.045,size));
        diffuseColor.rgb*=1.-cap*(.12+.34*edge);
        roughnessFactor=mix(roughnessFactor,.065,cap);
        // The sky-facing rim catches overcast light even on dark carbon.
        float sky=max(0.,dot(normal,viewMatrix[1].xyz));
        float rim=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
-       skyReflection=cap*sky*sky*(.12+.66*rim*rim);
+       skyReflection=cap*sky*sky*(.18+.73*rim*rim);
      }
    }
    if(skinSoil>0. && exterior>0.){
@@ -92,14 +115,14 @@ const finish=`
 export class BodyWeather {
  private readonly u={
    skinWater:{value:0},skinTime:{value:0},skinSoil:{value:0},
-   skinFlow:{value:new T.Vector3()},skinRain:{value:new T.Vector3()},
+   skinDrift:{value:new T.Vector3()},skinFlow:{value:new T.Vector3()},skinRain:{value:new T.Vector3()},
    wheelSoil:{value:new T.Vector4(0,0,0,0)}
  };
  private inverse=new T.Quaternion();
  reset(){
    const u=this.u;
    u.skinWater.value=u.skinTime.value=u.skinSoil.value=0;
-   u.wheelSoil.value.setScalar(0);
+   u.wheelSoil.value.setScalar(0);u.skinDrift.value.setScalar(0);
  }
  update(dt:number,frame:RainFrame,weather:Weather,dynamics:LateralDynamics,exposed:boolean,chassis:T.Quaternion){
    if(dt<=0)return;
@@ -131,12 +154,16 @@ export class BodyWeather {
    const film=u.skinWater;
    film.value=T.MathUtils.damp(film.value,supply/(supply+loss),supply+loss,dt);
    if(film.value<.001&&!supply)film.value=0;
-   if(!film.value)return;
+   if(!film.value){u.skinDrift.value.setScalar(0);return;}
    this.inverse.copy(chassis).invert();
    u.skinTime.value+=dt*(.064+.41*speed*speed);
    u.skinRain.value.copy(frame.air).addScaledVector(frame.gravity,7).applyQuaternion(this.inverse).normalize();
-   u.skinFlow.value.copy(frame.air).multiplyScalar(speed/72).addScaledVector(frame.apparent,.11)
+   const flow=u.skinFlow.value.copy(frame.air).multiplyScalar(speed/72).addScaledVector(frame.apparent,.065)
      .applyQuaternion(this.inverse).clampLength(0,1);
+   // Surface tension pins small deposits until shear exceeds breakaway.
+   const drift=u.skinDrift.value;
+   drift.addScaledVector(flow,dt*(.19+.27*film.value)*T.MathUtils.smoothstep(flow.length(),.075,.30));
+   drift.x%=256/66;drift.y%=256/66;drift.z%=256/10;
  }
  bind(chassis:T.Group){
    const seen=new Set<T.Material>();
@@ -148,7 +175,7 @@ export class BodyWeather {
           !/^redbull_(paint|decals|number_|carbon|detail)/.test(mat.name))return;
        seen.add(mat);
        const compile=mat.onBeforeCompile,key=mat.customProgramCacheKey();
-       mat.customProgramCacheKey=()=>key+'-panel-water-v1';
+       mat.customProgramCacheKey=()=>key+'-panel-water-v2';
        mat.onBeforeCompile=(program,renderer)=>{
          compile.call(mat,program,renderer);
          Object.assign(program.uniforms,this.u);

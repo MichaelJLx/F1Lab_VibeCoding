@@ -274,7 +274,7 @@ test('Spa tree shadows keep solid depth and restore the target on a failed cutou
  }finally{crown.geometry.dispose();crown.material.dispose();map.dispose();shadows.dispose();}
 });
 
-test('track shadows reuse the tile, refresh after board impacts and restore the moving shadow pass',()=>{
+test('track shadows reuse both tiles, refresh after board impacts and restore the moving shadow pass',()=>{
  const shadows=new TrackShadows(),scene=new T.Scene(),camera=new T.PerspectiveCamera();
  const boards=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial(),1);
  const sun=new T.Vector3(1,2,1).normalize(),main=new T.WebGLRenderTarget(8,8);
@@ -296,17 +296,19 @@ test('track shadows reuse the tile, refresh after board impacts and restore the 
  try{
    shadows.add(boards,true);
    refresh();camera.position.x+=4;refresh();
-   assert.equal(draws,1);
-   boards.instanceMatrix.needsUpdate=true;refresh();refresh();
    assert.equal(draws,2);
+   boards.instanceMatrix.needsUpdate=true;refresh();refresh();
+   assert.equal(draws,4);
    camera.position.x+=30;refresh();
-   assert.equal(draws,3);
+   assert.equal(draws,5); // only the inner tile
+   camera.position.x+=40;refresh();refresh();
+   assert.equal(draws,7); // the outer threshold was also crossed
    shadows.reset();fail=true;
    assert.throws(refresh,/interrupted/);
    assert.equal(target,main);
    assert.equal(scene.overrideMaterial,null);
    assert.equal(renderer.shadowMap.needsUpdate,true);
-   fail=false;refresh();assert.equal(draws,4);
+   fail=false;refresh();assert.equal(draws,9);
  }finally{
    boards.dispose();boards.material.dispose();boards.geometry.dispose();main.dispose();shadows.dispose();
  }
@@ -1152,6 +1154,24 @@ test('rain integrates changing wind and lands on sampled surfaces with bounded q
    rain.update(camera,'helmet',.02,0,1,0,0,surface);
    assert.equal(a.getW(0),0);
  }finally{geo.dispose();rain.mesh.material.dispose();}
+});
+
+test('mobile panel beads accumulate rearward shear and crosswind, freeze when paused and reset on a cut',()=>{
+ const body=new BodyWeather(),frame=new RainFrame(),dynamics=new LateralDynamics();
+ const q=new T.Quaternion(),drift=body['u'].skinDrift.value;
+ frame.update(q,0,dynamics,conditions.rain);
+ body.update(1,frame,conditions.rain,dynamics,true,q);
+ assert.equal(drift.lengthSq(),0);
+ frame.update(q,70,dynamics,conditions.windRain);
+ body.update(.4,frame,conditions.windRain,dynamics,true,q);
+ assert.ok(drift.z<-.085&&drift.x>0);
+ const latched=drift.clone();
+ body.update(0,frame,conditions.windRain,dynamics,true,q);
+ assert.deepEqual(drift,latched);
+ frame.update(q,48,dynamics,{windX:-10,windZ:0});
+ body.update(.1,frame,conditions.rain,dynamics,true,q);
+ assert.ok(drift.x<latched.x&&drift.z<latched.z);
+ body.reset();assert.equal(drift.lengthSq(),0);
 });
 
 test('panel film drains under cover, pickup requires loaded rotating tyres and is local to each corner',()=>{

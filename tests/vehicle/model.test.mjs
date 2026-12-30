@@ -24,3 +24,53 @@ test('width normalization is uniform and ground plane does not cut tyres',()=>{c
 test('four independently pivoted wheel assemblies have local centered bounds',()=>{for(const key of ['FL','FR','RL','RR']){const n=nodes.find(n=>n.getName()===key);assert.ok(n?.getMesh());const b=new Box3();for(const p of n.getMesh().listPrimitives()){const a=p.getAttribute('POSITION');for(let i=0;i<a.getCount();i++)b.expandByPoint(new Vector3().fromArray(a.getElement(i,[])));}assert.ok(b.getCenter(new Vector3()).length()<.03);assert.ok(b.getSize(new Vector3()).y>.6);assert.deepEqual(n.getTranslation(),manifest.pivots[key]);}});
 test('floor inspection group contains nonzero 3D depth',()=>{const n=nodes.find(n=>n.getName()==='floor');assert.ok(n?.getMesh());const b=new Box3();for(const p of n.getMesh().listPrimitives()){const a=p.getAttribute('POSITION');for(let i=0;i<a.getCount();i++)b.expandByPoint(new Vector3().fromArray(a.getElement(i,[])));}assert.ok(b.getSize(new Vector3()).y>.04);assert.ok(b.getSize(new Vector3()).z>2);});
 test('provenance is attached and fidelity target is never reported as measured',()=>{assert.match(model.getRoot().getAsset().copyright,/Tyler_Dave.*CC BY 4.0/);assert.equal(manifest.fidelity.measured,null);assert.equal(createHash('sha256').update(bytes).digest('hex'),manifest.outputSHA256);});
+
+test('all link sockets stay attached to the real chassis and uprights through bump and steering',async()=>{
+ const T=await import('three');
+ const {build}=await import('esbuild');
+ const {outputFiles}=await build({entryPoints:['src/scene/vehicle/SuspensionLinks.ts'],bundle:true,platform:'node',external:['three'],format:'esm',write:false});
+ const code=outputFiles[0].text.replaceAll('from "three"',`from "${import.meta.resolve('three')}"`);
+ const {bindSuspensionLinks}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+ const {links}=JSON.parse(await readFile('vehicles/rb22/rig/suspension.json','utf8'));
+ const rig=JSON.parse(await readFile('vehicles/rb22/rig/wheels.json','utf8'));
+ const car=new T.Group(),chassis=new T.Group(),wheels={};
+ car.add(chassis);car.scale.setScalar(1.25);car.rotation.set(.12,-.7,.04);
+ for(const name of new Set(links.map(link=>link.group))){
+   const part=new T.Group();part.name=name;chassis.add(part);
+   for(const source of nodes.find(n=>n.getName()===name).getMesh().listPrimitives()){
+     const geometry=new T.BufferGeometry();
+     for(const key of ['position','normal']){
+       geometry.setAttribute(key,new T.BufferAttribute(source.getAttribute(key.toUpperCase()).getArray().slice(),3));
+     }
+     part.add(new T.Mesh(geometry));
+   }
+ }
+ for(const [key,xyz] of Object.entries(manifest.pivots)){
+   const base=new Vector3().fromArray(xyz).add(new Vector3().fromArray(rig.wheels[key].center));
+   const pivot=new T.Group();pivot.position.copy(base);car.add(pivot);wheels[key]={base,pivot};
+ }
+ const update=bindSuspensionLinks(chassis,wheels);
+ const sockets=links.map(link=>{
+   const {position,normal}=chassis.getObjectByName(link.group).children[link.primitive].geometry.attributes;
+   const indices=link.ranges.flatMap(([lo,hi])=>Array.from({length:hi-lo+1},(_,i)=>lo+i));
+   const extremum=sign=>indices.reduce((a,b)=>sign*Math.abs(position.getX(a))>sign*Math.abs(position.getX(b))?a:b);
+   const inside=extremum(-1),outside=extremum(1);
+   return {link,position,normal,inside,outside,a:new Vector3().fromBufferAttribute(position,inside),b:new Vector3().fromBufferAttribute(position,outside)};
+ });
+ for(const direction of [1,-1,0]){
+   chassis.position.y=-.011;chassis.rotation.set(.006*direction,0,.011*direction);
+   for(const [key,{base,pivot}] of Object.entries(wheels)){
+     pivot.position.y=base.y+(key[1]==='L'?.032:-.022)*direction;
+     pivot.rotation.y=key[0]==='F'?.38*direction:0;
+   }
+   update();car.updateMatrixWorld(true);
+   for(const {link,position,normal,inside,outside,a,b} of sockets){
+     const {base,pivot}=wheels[link.corner];
+     const hubPoint=v=>chassis.worldToLocal(pivot.localToWorld(v.clone().sub(base)));
+     const at=i=>new Vector3().fromBufferAttribute(position,i);
+     assert.ok(at(inside).distanceTo(link.upright?hubPoint(a):a)<1e-5,link.corner+' inner');
+     assert.ok(at(outside).distanceTo(hubPoint(b))<1e-5,link.corner+' outer');
+     for(const index of [inside,outside])assert.ok(Math.abs(new Vector3().fromBufferAttribute(normal,index).length()-1)<.002);
+   }
+ }
+});

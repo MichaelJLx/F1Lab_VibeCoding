@@ -185,7 +185,9 @@ export class Daylight{
    const minimum=flowVisible && this.deviceRatio>=1.75 ? .625 : .7;
    this.budget.update(dt,running,minimum);
  }
- get sceneScale(){return Math.max(.85/this.deviceRatio,this.budget.quality);}
+ // In heavy rain the full-resolution lens pass is independent of the
+ // dynamic scene viewport. Allow one more step only under sustained load.
+ get sceneScale(){return Math.max((this.overcast>.65?.76:.85)/this.deviceRatio,this.budget.quality);}
  private lastWing=-1;
  dispose(){
    this.light.dispose();

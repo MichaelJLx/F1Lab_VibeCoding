@@ -17,7 +17,7 @@ export type LapPlan=ReturnType<Cruise['planLap']>;
 export type CruiseStatus='idle'|'running'|'paused'|'complete';
 type DriverTrace={entry:number,minimum:number,brakeRelease:number,turnIn:number,pickup:number,full:number};
 type RegionResult={time:number,exit:number,trace:DriverTrace,incident:boolean};
-export type WheelTelemetry={energy:number,electricKw:number,aeroZone:number,delta?:number,tyres:Record<Corner,{temperature:number,pressure:number,wear:number}>};
+export type WheelTelemetry={energy:number,electricKw:number,aeroZone:number,delta?:number,tyres:Record<Corner,{temperature:number,pressure:number,wear:number,angle:number,omega:number}>};
 export type ReviewFrame={telemetry?:WheelTelemetry,s:number,t:number,position:T.Vector3,rotation:T.Quaternion,rack:number,curve:number,yaw:number,rear:number,speed:number,throttle:number,brake:number,rpm:number,gear:number,roll:number,pitch:number,heave:number,hubs:Record<Corner,number>};
 export type CornerReport={i:number,delta?:number,exitDelta?:number,pickupDelta?:number,previousSlide:boolean,limited:boolean};
 export type LapTiming={lap:number,total?:number,regions?:RegionResult[],sectors:{ms:number,color:'purple'|'green'|'yellow'}[]};
@@ -983,12 +983,15 @@ export class Cruise {
      suspension.surfaceGrip[key]=(ground?.grip??0)*(1-(weather.water>0?.32:.14)*Math.min(1,rise/.035));
      // Gravel and sand absorb work in the bed. A paved apron has no such loss.
      suspension.looseDrag[key]=ground?.material==='shoulder'?3*Math.max(0,.70-ground.grip)**2:0;
-     const height=ground===undefined?rise:ground.height-hub.y;
+     // The centre sample already includes any kerb under it. If only
+     // the shoulder of the tyre contacts a lip, use its weighted rise.
+     const height=ground===undefined?rise:ground.height-hub.y+
+       (ground.material==='asphalt'?rise:0);
      if(pitMerge){this.pitHeights[key]=height;total+=height;count++;}
-     else suspension.sampleRoad(key,height,h);
+     else suspension.sampleRoad(key,height,h,this.speed);
    }
    if(count){
-     for(const key of corners)if(this.contactCenters[key])suspension.sampleRoad(key,this.pitHeights[key]-total/count,h);
+     for(const key of corners)if(this.contactCenters[key])suspension.sampleRoad(key,this.pitHeights[key]-total/count,h,this.speed);
    }
  }
  private outsideRoad(pose:ReturnType<Cruise['pose']>,whiteLines=false){
@@ -1203,7 +1206,7 @@ export class Cruise {
      const sus=this.dynamics.suspension;
      this.samples[clip].push({s:this.s,t:this.elapsed,position:before.clone(),rotation:pose.quaternion.clone().invert(),
        rack:this.dynamics.steer,curve:k,yaw:this.dynamics.yawRate,rear:Math.atan2(this.dynamics.vy-lateralParameters.rearArm*this.dynamics.yawRate,Math.max(3,this.speed)),
-       speed:this.speed*3.6,throttle:this.gearbox.throttle,brake:this.gearbox.brake,rpm:this.gearbox.rpm,gear:this.gearbox.index+1,telemetry:{energy:this.energyEnabled?this.gearbox.energy/energyWindow:1,electricKw:this.gearbox.electricKw,aeroZone:this.aeroZone,delta:this.liveDelta(),tyres:Object.fromEntries(corners.map(k=>{const t=this.dynamics.tyres[k];return [k,{temperature:t.temperature,pressure:t.pressure,wear:this.wearEnabled?t.degradation*100:0}];})) as WheelTelemetry['tyres']},roll:sus.roll,pitch:sus.pitch,heave:sus.heave,hubs:{...sus.hub}});
+       speed:this.speed*3.6,throttle:this.gearbox.throttle,brake:this.gearbox.brake,rpm:this.gearbox.rpm,gear:this.gearbox.index+1,telemetry:{energy:this.energyEnabled?this.gearbox.energy/energyWindow:1,electricKw:this.gearbox.electricKw,aeroZone:this.aeroZone,delta:this.liveDelta(),tyres:Object.fromEntries(corners.map(k=>{const t=this.dynamics.tyres[k];return [k,{temperature:t.temperature,pressure:t.pressure,wear:this.wearEnabled?t.degradation*100:0,angle:t.angle,omega:t.omega}];})) as WheelTelemetry['tyres']},roll:sus.roll,pitch:sus.pitch,heave:sus.heave,hubs:{...sus.hub}});
    }
  }
  const previousStation=this.s;

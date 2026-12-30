@@ -18,13 +18,14 @@ import {pressureMap} from './pressure/PressureMap';
 import {createAirflow,previewWind} from './airflow/Airflow';
 import {bindSuspensionLinks,fitDiffuserEdges} from './vehicle/SuspensionLinks';
 import {staticDrop,rootClearance,staticRake,pivotHeight} from '../simulation/vehicle/AeroPlatform';
+import {rainLights} from './vehicle/RainLight';
 import {TyreSmoke} from './effects/TyreSmoke';
 import {SkidSparks} from './effects/SkidSparks';
 import {energyWindow,shiftRpm} from '../simulation/vehicle/Gearbox';
 import {mirrorGlare} from './vehicle/MirrorGlare';
 import {tyreView} from './vehicle/TyreView';
 import {suspensionParameters,type Corner} from '../simulation/vehicle/Suspension';
-import {wheelEffects} from './vehicle/WheelEffects';
+import {sidewallExposure,wheelShadow} from './vehicle/WheelEffects';
 import {setFlap,splitFlap,contactShadow} from './vehicle/ActiveWings';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
@@ -87,7 +88,8 @@ export class Inspector {
  private sparks=new SkidSparks(this.displayScale);
  private rain=new Rain(this.displayScale);
  private tyreSmoke=new TyreSmoke(this.displayScale);
- tireEffects:Record<string,ReturnType<typeof wheelEffects>>={};
+ private wheelShadows:Record<string,ReturnType<typeof wheelShadow>>={};
+ private inkMap?:T.Texture;
  shadow=contactShadow();frontFlap?:T.Group;rearFlap?:T.Group;wingTravel=0;
  steeringWheel?:T.Group;
  private wheelLCD?:T.CanvasTexture;
@@ -157,6 +159,7 @@ export class Inspector {
  private rearLampMaterials:T.MeshStandardMaterial[]=[];
  private mirrorLampMaterials:T.MeshStandardMaterial[]=[];
  private rearLight=new RearLight();
+ private rainLights=rainLights();
  private lightTime=0;
  private rearLightState:RearLightState={time:0,running:false,consumption:false,pitLimited:false,speed:0,electricKw:0,energyRatio:1,deploymentAllowed:false,flying:false,brake:0,throttle:0};
  private roofDrag?:{id:number,x:number,y:number};
@@ -178,7 +181,7 @@ export class Inspector {
  this.renderer=new T.WebGLRenderer({antialias:true,alpha:true});this.renderer.setClearColor('#FFFDF7',1);host.appendChild(this.renderer.domElement);
  this.daylight=new Daylight(this.renderer,this.scene);
  this.daylight.attach(this.track,this.cruise.racePath,this.cruise.weather.water);this.gantry=new StartGantry(this.track,this.daylight.direction);
- this.optics.prepareTrack();
+ this.optics.prepareTrack();this.tyreSmoke.noise.value=this.optics.noise;
  this.optics.motion.bindWorld(this.track.group,this.track.road.material,this.daylight.light);
  this.camera.position.set(7,4,9);this.controls=new OrbitControls(this.camera,this.renderer.domElement);this.controls.target.set(0,.5,0);this.controls.enableDamping=true;this.controls.minDistance=.5;this.controls.maxDistance=7000;this.controls.maxPolarAngle=Math.PI;this.controls.enablePan=true;this.controls.screenSpacePanning=true;
  this.controls.addEventListener('start',()=>this.chase?.orbit());
@@ -200,6 +203,7 @@ export class Inspector {
    if(!(object instanceof T.Mesh))return;
    for(const material of Array.isArray(object.material)?object.material:[object.material]){
      if(!(material instanceof T.MeshStandardMaterial))continue;
+     if(!this.inkMap&&material.name.startsWith('sidewall')&&material.map)this.inkMap=sidewallExposure(material.map);
      for(const texture of [material.map,material.normalMap,material.roughnessMap,material.metalnessMap,material.emissiveMap])if(texture)texture.anisotropy=anisotropy;
    }
  });
@@ -219,8 +223,8 @@ export class Inspector {
  this.onboardMount.rotation.set(-8*T.MathUtils.DEG2RAD,Math.PI,0,'YXZ');
  this.chassis.add(this.onboardMount,this.helmetMount);
  for(const [key,w] of Object.entries(this.wheels)){
-   this.tyreViews[key as Corner]=tyreView(w.spin,w.radius,w.axis);
-   this.tireEffects[key]=wheelEffects(w.pivot,w.spin,Math.sign(w.base.x),w.radius);
+   this.tyreViews[key as Corner]=tyreView(w.spin,w.radius,w.axis,this.inkMap);
+   this.wheelShadows[key]=wheelShadow(w.pivot);
    const center=w.base.clone();center.y=0;
    this.cruise.contactCenters[key as keyof typeof this.wheels & ('FL'|'FR'|'RL'|'RR')]=center;
  }
@@ -363,6 +367,7 @@ export class Inspector {
 
  this.daylight.bind(this.car);
  this.bodyWeather.bind(this.chassis);
+ this.chassis.add(this.rainLights);
  if(driver&&this.steeringWheel)this.driver=new Driver(this.chassis,this.steeringWheel,this.helmetMount,driver.scene);
  this.daylight.light.bindCar(this.car,this.optics.motion.surfaces.shadows);
  this.car.add(this.shadow);
@@ -377,6 +382,7 @@ export class Inspector {
    car.visible=false;
    this.renderer.compile(car,this.camera,this.scene);
    const maps=new Set<T.Texture>();
+   if(this.inkMap)maps.add(this.inkMap);
    car.traverse(o=>{
      if(!(o instanceof T.Mesh))return;
      for(const material of Array.isArray(o.material)?o.material:[o.material]){
@@ -543,14 +549,16 @@ export class Inspector {
  // A roof stops direct strikes. Retained water still moves and drains.
  const exposed=!roof||station<roof[0]||station>roof[1];
  // A shared active-time clock also advances during the off-track recovery hold.
- if(drive.status==='running'||!drive.energyEnabled)this.lightTime+=dt;
+ if(drive.status==='running'||!drive.energyEnabled)this.lightTime+=weatherDt;
  warning.time=this.lightTime;warning.running=drive.status==='running';warning.consumption=drive.energyEnabled;warning.pitLimited=drive.pitLimiterActive;
  warning.speed=drive.speed;warning.electricKw=gearbox.electricKw;warning.energyRatio=gearbox.energy/energyWindow;warning.deploymentAllowed=gearbox.deploymentAllowed;
  warning.flying=drive.flying;warning.wet=drive.weather.water>0;warning.brake=gearbox.brake;warning.throttle=gearbox.throttle;
- const tail=this.rearLight.update(warning),pulse=this.rearLight.frontIntensity;
+ const tail=drive.status==='paused'?this.rearLight.intensity:this.rearLight.update(warning),pulse=this.rearLight.frontIntensity;
  for(const lens of this.mirrorLampMaterials)lens.emissiveIntensity=pulse*1.6;
  for(const lens of this.rearLampMaterials)lens.emissiveIntensity=tail*1.6;
  this.tailPulse.value=tail*1.6;
+ this.rainLights.material.uniforms.power.value=tail;
+ this.rainLights.material.uniforms.haze.value=Math.min(1,drive.weather.water)*T.MathUtils.smoothstep(drive.speed,0,62);
  if(this.car)this.sparks.update(dt,this.cruise);
  if(this.car)this.chase?.sync(this.car,this.camera,this.controls.target,this.displayScale,drive.awaitingStart,dt);
  if(this.car){
@@ -594,12 +602,13 @@ export class Inspector {
  const target=key.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,moving?frame.steer:this.steering):0;
  const delta=(target-w.steer)*(1-Math.exp(-dt/.12));if(moving)w.steer=target;else w.steer+=T.MathUtils.clamp(delta,-dt*.95,dt*.95);
  const tyre=this.cruise.dynamics.tyres[key as Corner];
- this.tyreViews[key as Corner]?.update(tyre,weatherDt,platform.loads[key as Corner],exposed);
+ this.tyreViews[key as Corner]?.update(tyre,weatherDt,platform.loads[key as Corner],exposed,
+    this.mode==='helmet'||this.mode==='onboard',drive.status==='running'&&!drive.recovering);
  w.angle=frame.spin[key as Corner];w.spin.quaternion.setFromAxisAngle(w.axis,w.angle);
  this.placeWheel(key as Corner,this.motion.frame.hubs[key as Corner],w.steer);
  }
  this.updateLinks?.();
- if(this.car)this.tyreSmoke.update(dt,this.cruise,this.wheels,this.car,this.displayScale);
+ if(this.car)this.tyreSmoke.update(dt,this.cruise,this.wheels,this.car,this.displayScale,tail,this.chassis);
  if(this.steeringWheel && this.wheels.FL && this.wheels.FR){
    // Symmetric rack angle from the two displayed Ackermann angles.
    const left=this.wheels.FL.steer,right=this.wheels.FR.steer;
@@ -615,12 +624,10 @@ export class Inspector {
  // A downhill broadcast camera can be below the car's tangent plane.
  // Only an inspection orbit should switch to the underbody renderer.
  const under=this.mode==='follow'&&height<-.1;
- for(const [key,fx] of Object.entries(this.tireEffects)){
-   const wheel=this.wheels[key];
-   fx.shadow.position.y=-wheel.pivot.position.y+.009;
-   fx.shadow.visible=!under;
-   const exposure=T.MathUtils.smoothstep(this.cruise.dynamics.tyres[key as Corner].omega,15,160);
-   fx.mat.opacity=.24*exposure;fx.streaks.visible=exposure>.01;
+ this.rainLights.visible=tail>0&&!!warning.wet&&!under&&this.mode!=='helmet'&&this.mode!=='onboard';
+ for(const [key,shadow] of Object.entries(this.wheelShadows)){
+   shadow.position.y=-this.wheels[key].pivot.position.y+.009;
+   shadow.visible=!under;
  }
  this.shadow.visible=!under;
  const speed=this.cruise.speed;
@@ -708,7 +715,10 @@ export class Inspector {
    car.position.copy(f.position).multiplyScalar(this.displayScale);car.position.y+=rootClearance*this.displayScale;car.quaternion.copy(f.rotation);
    this.chassis.position.y=pivotHeight-staticDrop+f.heave;this.chassis.rotation.set(staticRake+f.pitch,0,f.roll,'YXZ');
    for(const [name,w] of Object.entries(this.wheels)){
-     this.placeWheel(name as Corner,f.hubs[name as Corner],name.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,f.rack):0);
+     const k=name as Corner,recorded=f.telemetry?.tyres[k];
+     w.spin.quaternion.setFromAxisAngle(w.axis,recorded?.angle??w.angle);
+     this.tyreViews[k]?.expose(recorded?.omega??f.speed/(3.6*w.radius),true);
+     this.placeWheel(k,f.hubs[k],name.startsWith('F')?this.cruise.dynamics.wheelAngle(w.base.x,f.rack):0);
    }
    if(this.steeringWheel)this.steeringWheel.rotation.z=-T.MathUtils.clamp(10*f.rack,-Math.PI,Math.PI);
    this.updateLinks?.();
@@ -724,16 +734,22 @@ export class Inspector {
    const w=Math.min(source.width,source.height*2,canvas.width),h=Math.floor(w/2);
    // The replay is copied directly, without the optics pass. Keep its
    // alpha opaque and leave the live camera's particles out of the replay.
-   const rain=this.optics.motion.rain.value,falling=this.rain.mesh.visible,spray=this.tyreSmoke.mesh.visible;
+   const rain=this.optics.motion.rain.value,falling=this.rain.mesh.visible,spray=this.tyreSmoke.mesh.visible,glow=this.rainLights.visible;
    this.daylight.light.focus();
    this.optics.motion.rain.value=0;
-   this.rain.mesh.visible=this.tyreSmoke.mesh.visible=false;
+   this.rain.mesh.visible=this.tyreSmoke.mesh.visible=this.rainLights.visible=false;
    this.cameraHousing?.setVisible(false);renderer.setViewport(0,0,w/ratio,h/ratio);renderer.render(this.scene,this.replayCamera);
    this.optics.motion.rain.value=rain;
-   this.rain.mesh.visible=falling;this.tyreSmoke.mesh.visible=spray;
+   this.rain.mesh.visible=falling;this.tyreSmoke.mesh.visible=spray;this.rainLights.visible=glow;
    canvas.getContext('2d')?.drawImage(source,0,source.height-h,w,h,0,0,canvas.width,canvas.height);
    renderer.setViewport(viewport);car.position.copy(pos);car.quaternion.copy(q);this.chassis.rotation.copy(roll);this.chassis.position.y=height;
-   for(const [key,w] of Object.entries(this.wheels))this.placeWheel(key as Corner,this.motion.frame.hubs[key as Corner],w.steer);
+   for(const [key,w] of Object.entries(this.wheels)){
+     const k=key as Corner,drive=this.cruise;
+     w.spin.quaternion.setFromAxisAngle(w.axis,w.angle);
+     this.tyreViews[k]?.expose(drive.status==='running'&&!drive.recovering?drive.dynamics.tyres[k].omega:0,
+         this.mode==='helmet'||this.mode==='onboard');
+     this.placeWheel(k,this.motion.frame.hubs[k],w.steer);
+   }
    this.updateLinks?.();
    if(this.steeringWheel)this.steeringWheel.rotation.z=rack;
    this.helmetMount.position.copy(eyePosition);this.helmetMount.quaternion.copy(eyeRotation);
@@ -742,5 +758,5 @@ export class Inspector {
    this.lcdTime=0;this.updateWheelLCD();this.cameraHousing?.setVisible(this.mode!=='onboard');this.renderView();
  }
  disposeObject(o:T.Object3D){const textures=new Set<T.Texture>();o.traverse(n=>{if(n instanceof T.SkinnedMesh)n.skeleton.dispose();if(n instanceof T.Mesh||n instanceof T.Line||n instanceof T.Points){n.geometry.dispose();for(const m of Array.isArray(n.material)?n.material:[n.material]){for(const value of Object.values(m))if(value instanceof T.Texture)textures.add(value);m.dispose();}}});for(const t of textures)t.dispose();}
- dispose(){this.endRoofDrag();window.removeEventListener('blur',this.cockpitBlur);this.renderer.domElement.removeEventListener('dblclick',this.helmetRecenter);this.flow?.dispose();this.pressure?.dispose();this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.mirrorFlash?.dispose();Object.values(this.tyreViews).forEach(v=>v.dispose());this.wheelLCD?.dispose();this.destroyed=true;cancelAnimationFrame(this.frame);this.resize.disconnect();this.controls.dispose();this.renderer.domElement.removeEventListener('pointerdown',this.pointerDown);this.renderer.domElement.removeEventListener('pointerup',this.pointerUp);this.renderer.domElement.removeEventListener('lostpointercapture',this.roofCancel);this.renderer.domElement.removeEventListener('pointercancel',this.roofCancel);this.renderer.domElement.removeEventListener('pointermove',this.roofMove);this.optics.dispose();this.daylight.dispose();this.disposeObject(this.scene);this.renderer.dispose();this.renderer.domElement.remove();}
+ dispose(){this.endRoofDrag();window.removeEventListener('blur',this.cockpitBlur);this.renderer.domElement.removeEventListener('dblclick',this.helmetRecenter);this.flow?.dispose();this.pressure?.dispose();this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.mirrorFlash?.dispose();Object.values(this.tyreViews).forEach(v=>v.dispose());this.inkMap?.dispose();this.wheelLCD?.dispose();this.destroyed=true;cancelAnimationFrame(this.frame);this.resize.disconnect();this.controls.dispose();this.renderer.domElement.removeEventListener('pointerdown',this.pointerDown);this.renderer.domElement.removeEventListener('pointerup',this.pointerUp);this.renderer.domElement.removeEventListener('lostpointercapture',this.roofCancel);this.renderer.domElement.removeEventListener('pointercancel',this.roofCancel);this.renderer.domElement.removeEventListener('pointermove',this.roofMove);this.optics.dispose();this.daylight.dispose();this.disposeObject(this.scene);this.renderer.dispose();this.renderer.domElement.remove();}
 }

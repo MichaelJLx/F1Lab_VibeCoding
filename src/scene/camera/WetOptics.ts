@@ -41,15 +41,22 @@ export const wetOptics=`
    if(cosine<.025||depth>95.)return colour;
    float planeDepth=dot(carEye,upEye)/dot(incident,upEye);
    depth=mix(depth,planeDepth,1.-smoothstep(.045,.14,abs(planeDepth-depth)/depth));
-   vec3 pos=incident*depth;
+   float fade=rain*(1.-smoothstep(60.,95.,depth));
+   float fresnel=.04+.19*pow(1.-cosine,4.);
+   // Ignore sub-visible reflection weights on rough, steeply viewed tarmac.
+   if(fade*fresnel<.019)return colour;
    // Only add a muted reflection where a real object is found. Puddle
    // coverage and sky reflection are evaluated on the asphalt geometry.
    vec3 reflected=reflect(incident,upEye);
-   for(int j=1;j<=5;j++){
-     float f=float(j)/5.;
-     vec3 samplePos=pos+reflected*(.012+f*f*(.55+1.65*f))*depth;
+   float tolerance=max(.32,depth*.09);
+   // A ray's projected UV is independent of absolute depth. Four increasing
+   // steps cover the same near-contact to distant reflection interval.
+   for(int j=0;j<4;j++){
+     float f=.20+.26*float(j);
+     vec3 ray=incident+reflected*(.012+f*f*(.55+1.65*f));
+     vec3 samplePos=ray*depth;
      if(samplePos.z>-.05)break;
-     vec2 tap=.5+.5*(samplePos.xy/(-samplePos.z*rayScale)-rayOffset);
+     vec2 tap=.5+.5*(ray.xy/(-ray.z*rayScale)-rayOffset);
      if(any(lessThan(tap,vec2(0.)))||any(greaterThan(tap,vec2(1.))))break;
      float mask=texture2D(frame,tap).a;
      if(mask<.5)continue;
@@ -60,13 +67,11 @@ export const wetOptics=`
        if(dot(offset,offset)>12.||dot(offset,upEye)>1.65)continue;
        obstacle=-samplePos.z;
      }
-     float tolerance=max(.32,depth*.09);
      float hit=smoothstep(-tolerance,0.,obstacle-depth)*(1.-smoothstep(.0,tolerance,obstacle+samplePos.z));
      if(hit<.08)continue;
      vec2 smear=vec2(.008,.022+.023*f);
      vec3 sheen=texture2D(softFrame,tap).rgb*.4+.30*(texture2D(softFrame,tap+smear).rgb+texture2D(softFrame,tap-smear).rgb);
-     float fresnel=.04+.19*pow(1.-cosine,4.);
-     float weight=rain*fresnel*hit*(1.-.68*f)*(1.-smoothstep(60.,95.,depth));
+     float weight=fade*fresnel*hit*(1.-.68*f);
      return mix(colour,sheen,weight);
    }
    return colour;

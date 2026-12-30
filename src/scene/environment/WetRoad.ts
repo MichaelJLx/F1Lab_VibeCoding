@@ -37,8 +37,8 @@ export const asphalt=(wear?:string)=>`
  if(wet>0.){
    float grade=1.-abs(dot(normalize(vNormal),viewMatrix[1].xyz));
    float hollow=dot(low.rg,vec2(.46,.18))+dot(high.rg,vec2(.23,.13));
-   float level=hollow${wear?'+.055*wash-.035*polish':''}+.145*(filmMm-1.)-.105*grain-min(.16,grade*9.);
-   float pool=smoothstep(.45,.76,level);
+   float level=hollow${wear?'+.055*wash-.035*polish+.053*joint':''}+.145*(filmMm-1.)-.105*grain-min(.16,grade*9.);
+   float pool=smoothstep(.461,.745,level);
    float footprint=max(length(dFdx(pavement)),length(dFdy(pavement)));
    vec3 impact=vec3(0.);
    if(falling>0. && footprint<.042)impact=ripple(pavement,footprint)*sqrt(falling);
@@ -47,5 +47,5 @@ export const asphalt=(wear?:string)=>`
    diffuseColor.rgb*=1.+wet*(.22*grain+.27*(high.b-.5)-.2*pool);
    roughnessFactor=mix(roughnessFactor,${wear?'.375+.085*grit':'.36'},wet*pool);
    normal=mix(normal,nonPerturbedNormal,pool*wet);
-   coat=wet*(.06+.25*pool);
+   coat=wet*(.048+.24*pool);
  }`;

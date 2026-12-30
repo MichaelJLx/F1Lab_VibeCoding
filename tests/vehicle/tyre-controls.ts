@@ -10,6 +10,7 @@ import {circuitData} from '../../src/tracks/CircuitRegistry';
 import {Cruise} from '../../src/simulation/driving/Cruise';
 import {RacingLine} from '../../src/simulation/driving/RacingLine';
 import {tyreView} from '../../src/scene/vehicle/TyreView';
+import {inkLevels,wheelSweep} from '../../src/scene/vehicle/WheelEffects';
 
 test('each corner reports percent wear and the active compound thermal window independently',()=>{
  const wheel=(temperature:number,degradation:number)=>({temperature,degradation,contact:0,wear:0,locked:false,pressure:174});
@@ -213,4 +214,68 @@ test('compound colour updates tyre sidewall shader while preserving the rubber m
  tyre.omega=0;view.update(tyre,1,0,true);assert.ok(film.value>.6);
  tyre.weather=conditions.dry;view.update(tyre,.05,3000,true);assert.equal(film.value,0);
  view.dispose();
+});
+
+test('angular shutter follows each axle speed, with sharp lockups and no frame-time dependency',()=>{
+ const radius=.352,omega=80/radius;
+ assert.equal(wheelSweep(0,radius,true),0);
+ assert.equal(wheelSweep(2/radius,radius,true),0);
+ assert.equal(wheelSweep(omega,radius,true),omega/64);
+ assert.equal(wheelSweep(-omega,radius,true),wheelSweep(omega,radius,true));
+ assert.ok(wheelSweep(omega,radius,true)>wheelSweep(omega,radius,false));
+ let prior=0;
+ for(let speed=4;speed<103;speed++){
+   const angle=wheelSweep(speed/radius,radius,true);
+   assert.ok(angle>prior);prior=angle;
+ }
+ const make=()=>{
+   const spin=new T.Group(),wheel=new T.Group(),tyre=new Tyre(radius);
+   spin.add(wheel);
+   const shader=(name:string)=>{
+     const mesh=new T.Mesh(new T.SphereGeometry(radius),new T.MeshStandardMaterial({name}));
+     wheel.add(mesh);
+     return ()=>{
+       const program:any={uniforms:{},vertexShader:'#include <begin_vertex>',fragmentShader:'#include <map_fragment>'};
+       mesh.material.onBeforeCompile(program,{} as T.WebGLRenderer);
+       return program.uniforms.sweep;
+     };
+   };
+   const rubber=shader('sidewall'),hub=shader('wheel_hub');
+   const view=tyreView(spin,radius);
+   assert.equal(spin.children.length,1);
+   assert.equal(hub(),rubber());
+   return {view,tyre,sweep:rubber()};
+ };
+ const left=make(),right=make();
+ left.tyre.omega=right.tyre.omega=omega;
+ left.view.update(left.tyre,1/30,3000,true,true);
+ right.view.update(right.tyre,1/120,3000,true,true);
+ assert.equal(left.sweep.value,right.sweep.value);
+ left.tyre.omega=0;left.view.update(left.tyre,1/60,3000,true,true);
+ assert.equal(left.sweep.value,0);
+ assert.equal(right.sweep.value,omega/64);
+ right.view.update(right.tyre,0,3000,true,true,false);
+ assert.equal(right.sweep.value,0);
+ left.view.dispose();right.view.dispose();
+});
+
+test('sidewall filtering wraps round the wheel, preserving ink and isolating the radial rows',()=>{
+ const w=512,h=64,row=28,ink=new Float32Array(w*h*2);
+ for(let x=-16;x<=16;x++)ink[(row*w+(x+w)%w)*2]=1;
+ const data=inkLevels(ink);
+ const at=(level:number,y:number,x:number,channel=0)=>data[((level*h+y)*w+x)*2+channel];
+ let previous=255;
+ for(let level=0;level<8;level++){
+   let total=0;
+   for(let x=0;x<w;x++){
+     total+=at(level,row,x);
+     assert.equal(at(level,row,x),at(level,row,(w-x)%w));
+     assert.equal(at(level,row-1,x),0);
+     assert.equal(at(level,row,x,1),0);
+   }
+   assert.ok(Math.abs(total/255-33)<1);
+   assert.ok(at(level,row,0)<=previous);
+   previous=at(level,row,0);
+ }
+ assert.ok(previous<40&&at(7,row,180)>0);
 });

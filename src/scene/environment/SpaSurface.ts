@@ -42,16 +42,20 @@ export function bindTrackWear(track:CircuitTrack,edge:T.Mesh,path?:T.CatmullRomC
  // Reference circuits already encode the racing line in the road UVs.
  // The other paths are parameterised in centreline metres, not arc length.
  const centre=new Float32Array(uv.count/2),sample=new T.Vector3();
+ // Paving joins stay parallel to the laid lane, even where a driver cuts across it.
+ const across=new Float32Array(uv.count);
  const cycles=Math.round(track.length/292)/track.length;
  for(let i=0;i<uv.count;i+=2){
    const s=uv.getY(i)*2;
    station.set(s,i);
+   across[i]=uv.getX(i)-uv.getX(i+1);across[i+1]=-across[i];
    if(!track.layout.reference?.lineOffsets&&path){
      path.getPoint(s/track.length,sample);
      const dx=a.getX(i)-a.getX(i+1),dz=a.getZ(i)-a.getZ(i+1);
      centre[i/2]=uv.getX(i)*2+((sample.x-a.getX(i))*dx+(sample.z-a.getZ(i))*dz)/((uv.getX(i)-uv.getX(i+1))*2);
    }
  }
+ road.setAttribute('roadAcross',new T.BufferAttribute(across,1));
  for(const mesh of [track.road,edge,track.curbs]){
    const g=mesh.geometry,points=g.getAttribute('position'),coords=g.getAttribute('uv');
    const values=new Float32Array(points.count*4);
@@ -76,6 +80,7 @@ export function bindTrackWear(track:CircuitTrack,edge:T.Mesh,path?:T.CatmullRomC
  // Pit and grid paint can share the shader but have no racing groove.
  track.group.traverse(o=>{
    if(!(o instanceof T.Mesh)||!['paint','road'].includes(o.material?.finish)||o.geometry.hasAttribute('trackLane'))return;
+   if(o.material.finish==='road')o.geometry.setAttribute('roadAcross',new T.BufferAttribute(new Float32Array(o.geometry.attributes.position.count),1));
    o.geometry.setAttribute('trackLane',new T.BufferAttribute(new Float32Array(o.geometry.attributes.position.count*4),4));
  });
 }
@@ -101,11 +106,21 @@ export const laneAsphalt=transfer+`
  float wash=smoothstep(.33,.72,low.r*.66+high.r*.34);
  float batch=smoothstep(.41,.61,low.g+.12*(high.g-.5));
  float dust=smoothstep(2.,5.,axle)*smoothstep(.41,.68,high.b);
- float aged=1.-.16*batch+.14*wash+.13*(high.g-.5);
- float grit=clamp(.52*grain+.76*chips,-.65,.65);
+ // Fine black rubber is deposited in braking zones. The high-frequency
+ // component and paving seams fade with screen footprint.
+ float lateral=fwidth(roadMetres);
+ float brake=laneWear.y*wheel*smoothstep(.35,.72,streak.g+.19*(high.r-.5));
+ float marbles=dust*clearChip*smoothstep(.38,.72,abs(grain)*.64+chips*.32);
+ float edge=abs(fract((roadMetres+.013*(high.b-.5))/3.65)-.5)*3.65;
+ float joint=(1.-smoothstep(.003,.026+lateral*.41,edge))*(1.-smoothstep(.014,.068,lateral));
+ joint*=smoothstep(.31,.72,low.b+.25*(high.b-.5));
+ float aged=.91-.18*batch+.15*wash+.11*(high.g-.5);
+ float grit=clamp(.43*grain+.82*chips,-.65,.65);
+ diffuseColor.rgb*=mix(vec3(.94,.964,1.),vec3(1.07,1.02,.957),wash);
+ diffuseColor.rgb*=1.-.35*brake-.47*marbles-.33*joint;
  diffuseColor.rgb*=vec3(.99,1.,.967)*aged*(1.-.52*polish+.11*dust);
- diffuseColor.rgb*=1.+.63*chips+.51*grit*clearChip+.14*(streak.g-.5);
- roughnessFactor=clamp(.765+.14*wash-.098*batch-.19*polish+.26*grit+.06*dust,.41,.97);
+ diffuseColor.rgb*=1.+.83*chips+.68*grit*clearChip+.19*(streak.g-.5);
+ roughnessFactor=clamp(.765+.14*wash-.098*batch-.22*polish+.26*grit+.06*dust-.072*brake+.08*marbles,.39,.97);
  vec2 turn=stoneReady?texture2D(stoneNormal,bed).xy-.5:vec2(0.);
  bump=(stone*(.68+.44*clearChip)+mat2(.8,.6,-.6,.8)*turn*1.46)*(1.-.31*polish);
 `;
@@ -114,7 +129,10 @@ export const weatheredConcrete=`
  vec3 faceNoise=texture2D(drainage,(vPoint.xz+vPoint.y*vec2(.23,.84))*.12).rgb;
  float soot=1.-smoothstep(.04,.52,finishUV.y);
  float fade=.84+.21*faceNoise.r+.12*(faceNoise.b-.5);
- diffuseColor.rgb*=fade*(1.-.17*soot);
+ float runoff=smoothstep(.58,.81,faceNoise.g+.14*(faceNoise.b-.5));
+ diffuseColor.rgb*=fade*(1.-.21*soot-.08*runoff);
+ diffuseColor.rgb*=mix(vec3(1.),vec3(1.06,.956,.86),soot*runoff);
+ roughnessFactor=clamp(roughnessFactor+.05*runoff-.045*wet*soot,.18,1.);
 `;
 
 export const garageGlass=`

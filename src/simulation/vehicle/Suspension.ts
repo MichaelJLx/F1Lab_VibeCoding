@@ -3,7 +3,7 @@ import {nominalGap,platformForces,frontStation,rearStation,staticRake,staticDrop
 /** Four contact patches and sprung-body heave/roll/pitch. SI, +X left, +Z forward.
  * Parameters are explicit engineering estimates, not team telemetry calibration.
  * Wheel displacement is relative to the local road tangent. */
-export const suspensionParameters={cgHeight:pivotHeight,rollInertia:210,pitchInertia:1100,frontTrack:1.542,rearTrack:1.466,unsprungMass:32,frontSpring:154000,rearSpring:174000,compressionRatio:.78,reboundRatio:.94,frontAntiRoll:22000,rearAntiRoll:17000,travel:.040,bumpRate:550000,brakeFront:.57,loadExponent:.90};
+export const suspensionParameters={cgHeight:pivotHeight,rollInertia:210,pitchInertia:1100,frontTrack:1.542,rearTrack:1.466,unsprungMass:32,frontSpring:131000,rearSpring:149000,compressionRatio:.63,reboundRatio:.82,frontAntiRoll:18000,rearAntiRoll:14500,travel:.046,bumpRate:720000,brakeFront:.57,loadExponent:.90};
 export type Corner='FL'|'FR'|'RL'|'RR';
 export const corners:Corner[]=['FL','FR','RL','RR'];
 export function wheelX(key:Corner){
@@ -43,9 +43,15 @@ export class Suspension {
  constructor(public mass:number,public a:number,public b:number){this.reset();}
  reset(){this.plank.reset();this.airSpeed=this.headwind=this.crosswind=0;this.frontRoad=this.rearRoad=this.beta=this.sideForce=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.film[k]=1;this.looseDrag[k]=0;this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
  // Each rolling patch filters only its own elevation and vertical velocity.
- sampleRoad(key:Corner,height:number,dt:number){
+ sampleRoad(key:Corner,height:number,dt:number,speed=0){
    if(dt<=0)return;
-   const change=(height-this.ground[key])*(1-Math.exp(-dt/.018));
+   // A tyre envelopes a lip over a short distance, not a fixed time.
+   // Retain the carcass response at speed and avoid a one-step load spike.
+   // Smoothly shorten the patch response from 22 ms at walking pace
+   // toward a 9 ms carcass floor. At a slow apex a step must not
+   // unload the other tyre as abruptly as a high-speed kerb strike.
+   const tau=.009+.013/(1+(speed/23)**2);
+   const change=(height-this.ground[key])*(-Math.expm1(-dt/tau));
    this.ground[key]+=change;
    this.groundRate[key]=change/dt;
  }
@@ -69,6 +75,10 @@ export class Suspension {
  // produces no bar force; left and right reactions always cancel in heave.
  const twistFront=(this.hub.FL-this.hub.FR)/p.frontTrack-this.roll;
  const twistRear=(this.hub.RL-this.hub.RR)/p.rearTrack-this.roll;
+ // Read both axle modes before integrating any hub. Extra support under
+ // sustained downforce does not stiffen the differential wheel mode.
+ const frontHeave=.5*(this.hub.FL+this.hub.FR)-this.heave+this.pitch*this.a;
+ const rearHeave=.5*(this.hub.RL+this.hub.RR)-this.heave-this.pitch*this.b;
  let vertical=0,rollMoment=0,pitchMoment=0;
  for(const key of corners){
  const front=key[0]==='F',x=wheelX(key),z=front?this.a:-this.b;
@@ -77,12 +87,14 @@ export class Suspension {
  // Critical damping per supported corner mass (PhysX Vehicles, suspension tuning).
  const cornerMass=this.mass*(front?this.b:this.a)/(2*L)-p.unsprungMass;
  const damper=2*(rate>=0?p.compressionRatio:p.reboundRatio)*Math.sqrt(spring*cornerMass);
- const bump=p.bumpRate*Math.sign(compression)*Math.pow(Math.max(0,Math.abs(compression)-.72*p.travel),1.2);
+ const heaveSupport=32000*Math.max(0,(front?frontHeave:rearHeave)-.009);
+ const over=Math.max(0,Math.abs(compression)-.65*p.travel);
+ const bump=over>0?p.bumpRate*Math.sign(compression)*over**1.2:0;
  // Digressive damping: retain body control at low shaft speed while letting
  // a fast kerb strike move the wheel without an equally sharp body impulse.
- const dampingForce=(velocity:number)=>damper*velocity*(.32+.68/(1+Math.abs(velocity)/.22));
+ const dampingForce=damper*rate*(.22+.78/(1+Math.abs(rate)/.18));
  const stop=1.6e6*Math.sign(compression)*Math.max(0,Math.abs(compression)-p.travel);
- const extra=spring*compression+dampingForce(rate)+bump+stop+arb*(front?twistFront:twistRear)/(2*x);
+ const extra=spring*compression+heaveSupport+dampingForce+bump+stop+arb*(front?twistFront:twistRear)/(2*x);
  const base=this.mass*g*(front?this.b:this.a)/L/2;
  // Incremental tyre and suspension forces around the static equilibrium.
  const tyreForce=Math.max(-base,850000*(this.ground[key]-this.runout[key]-this.hub[key])+2400*(this.groundRate[key]-this.runoutRate[key]-this.hubRate[key]));

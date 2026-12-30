@@ -59,7 +59,8 @@ function visorWear(){
 // colour buffer, so MSAA, transparency and custom emissive materials stay intact.
 export class CameraOptics {
  readonly motion=new CameraMotion();
- prepareTrack(){this.motion.surfaces.prepare(this.material.uniforms.noiseMap.value??=wetNoise());}
+ get noise(){return this.material.uniforms.noiseMap.value??=wetNoise();}
+ prepareTrack(){this.motion.surfaces.prepare(this.noise);}
  private buffer?:T.FramebufferTexture;
  private size=new T.Vector2();
  private viewport=new T.Vector4();
@@ -129,6 +130,9 @@ export class CameraOptics {
        // Symmetric pairs avoid shifting thin lines. More taps only for
        // fast foreground pixels, with stable sub-pixel dithering on long trails.
        int pairs=span<6.?2:(span<20.?4:6);
+       // Rain haze already removes fine detail. Keep the exposure length
+       // and depth rejection but use fewer pairs on its long streaks.
+       if(rain>.55&&pairs>2)pairs-=pairs==6?2:1;
        float jitter=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))))-.5;
        jitter*=smoothstep(6.,24.,span);
        vec3 sum=centre.rgb;

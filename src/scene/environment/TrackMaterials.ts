@@ -10,7 +10,7 @@ const detail:Record<Finish,string>={
  road:asphalt(),
  paint:`
    vec2 tile=pavement/2.1;
-   float tooth=stoneReady?clamp((texture2D(stoneHeight,tile).r-.4235)*32.,-1.,1.):0.;
+   float tooth=stoneReady?clamp((texture2D(stoneHeight,tile).r-.4235)*38.,-1.,1.):0.;
    float scuff=texture2D(drainage,pavement*.32).g;
    float wear=smoothstep(.045,.59,.52-scuff-.58*tooth);
    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.095),.10+.62*wear)*(.93-.19*wet+.17*tooth);
@@ -25,15 +25,15 @@ const detail:Record<Finish,string>={
    // Old tyre transfer follows the kerb, while chips expose the cement.
    float rubber=texture2D(drainage,finishUV*vec2(.018,.58)).g;
    float rub=smoothstep(.52,.86,rubber+.24*(grain.g-.5))*(1.-smoothstep(.22,1.32,finishUV.y));
-   float chip=smoothstep(.1,.26,-tooth-.9*paint-.16*(grain.b-.5));
+   float chip=smoothstep(.085,.254,-tooth-.9*paint-.245*(grain.b-.5)+.065*rub);
    float edgeWear=(1.-smoothstep(.0,.09,finishUV.y))*(.16+.35*grain.b);
    float joint=abs(fract(finishUV.x/1.5+.5)-.5);
    float seam=(1.-smoothstep(.0,.012,joint))*(1.-smoothstep(.01,.05,fwidth(finishUV.x)));
    diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.22,.21,.20),min(.9,chip*.72+edgeWear));
-   diffuseColor.rgb*=clamp(.87+tooth*.88+paint*.65-.42*rub-.4*seam-.18*wet,.26,1.19);
+   diffuseColor.rgb*=clamp(.87+tooth*.88+paint*.65-.48*rub-.52*seam-.22*wet,.26,1.19);
    bump=wallReady?(texture2D(concreteNormal,tile).rg-.5)*.54:vec2(0.);
    roughnessFactor=clamp(.72+.42*paint-.31*wet+.18*chip,.27,.97);
-   coat=.16*wet;`,
+   coat=wet*(.17+.085*rub)*(1.-.68*chip);`,
  verge:`
    vec3 macro=texture2D(drainage,pavement*.027).rgb;
    vec2 tile=pavement/2.;
@@ -116,13 +116,15 @@ const detail:Record<Finish,string>={
        bolt=(1.-smoothstep(.009,.024,length(d)))*(1.-smoothstep(.015,.09,fwidth(st.x)));
        float lap=abs(fract(st.x/3.8+.5)-.5);
        float joint=(1.-smoothstep(.0,.005,lap))*(1.-smoothstep(.02,.12,fwidth(st.x)));
-       float dirt=baseStain*(.21+.46*mottle);
+       float dirt=baseStain*(.27+.46*mottle);
        float seam=abs(fract(st.y/.32+.5)-.5);
        float lapShade=(1.-smoothstep(.01,.064,seam))*.41;
        diffuseColor.rgb*=1.19-(.14*cos(fold)+lapShade)*closeUp-.64*bolt-.47*joint-dirt;
      }
      sideBump=vec2(zinc*.62,roll+zinc*.63+mottle*.08);
-     diffuseColor.rgb*=.99+1.19*zinc+.23*mottle;
+     diffuseColor.rgb*=1.+1.19*zinc+.23*mottle;
+     // Cool sky on the upper lip, earth-coloured return on the lower fold.
+     diffuseColor.rgb*=mix(vec3(.95,.87,.77),vec3(.89,.978,1.085),.5+.59*roll);
      roughnessFactor=clamp(.48+zinc-.17*wet,.22,.72);
      metalnessFactor=.51;
    }else{
@@ -149,7 +151,8 @@ const detail:Record<Finish,string>={
    float spray=texture2D(drainage,finishUV*vec2(1.32,.68)).b;
    float splash=(1.-smoothstep(.0,.29,finishUV.y))*(.095+.16*dirt+.31*smoothstep(.46,.8,spray));
    diffuseColor.rgb*=(1.-.30*seal-splash)*(1.+.09*(dirt-.5)+.075*(spray-.5)-.07*wet);
-   roughnessFactor=.60+.08*dirt-.21*wet;`,
+   roughnessFactor=.56+.08*dirt-.21*wet+.21*splash;
+   coat=wet*(1.-seal)*.071;`,
  steel:`
    float zinc=wallReady?texture2D(zincRough,finishUV).r-.52:0.;
    diffuseColor.rgb*=.92+.55*zinc;
@@ -220,7 +223,9 @@ export class TrackMaterials {
      for(const [slot,name] of files){
        const tex=loader.load('/materials/'+name+'_1k.jpg',()=>{if(--left===0)flag.value=true;});
        if(name.endsWith('_diff'))tex.colorSpace=T.SRGBColorSpace;
-       tex.wrapS=tex.wrapT=T.RepeatWrapping;tex.anisotropy=4;
+       tex.wrapS=tex.wrapT=T.RepeatWrapping;// Gradients of the normal/height maps are already band-limited by
+       // the material. Reserve the wider anisotropic footprint for albedo.
+       tex.anisotropy=name.endsWith('_diff')?4:2;
        slot.value=tex;this.maps.push(tex);
      }
    };
@@ -232,11 +237,13 @@ export class TrackMaterials {
  }
  bind(shader:Parameters<T.Material['onBeforeCompile']>[0],finish:Finish,detailed=false){
    const verge=finish==='verge',tagged=finish==='wall'||verge;
+   const paved=detailed&&finish==='road';
    const lane=detailed&&['road','kerb','paint'].includes(finish);
-   const varyings=variables+(lane?'varying vec4 laneWear;\n':'')+(verge?'varying vec2 vGap;\n':'');
+   const varyings=variables+(paved?'varying float roadMetres;\n':'')+(lane?'varying vec4 laneWear;\n':'')+(verge?'varying vec2 vGap;\n':'');
    Object.assign(shader.uniforms,this.u);
-   shader.vertexShader=varyings+(lane?'attribute vec4 trackLane;\n':'')+(verge?'attribute vec2 edgeDistances;\n':'')+(tagged?'attribute float finishId;\n':'')+shader.vertexShader.replace(
+   shader.vertexShader=varyings+(paved?'attribute float roadAcross;\n':'')+(lane?'attribute vec4 trackLane;\n':'')+(verge?'attribute vec2 edgeDistances;\n':'')+(tagged?'attribute float finishId;\n':'')+shader.vertexShader.replace(
      '#include <begin_vertex>',`#include <begin_vertex>
+       ${paved?'roadMetres=roadAcross;':''}
        ${verge?'vGap=edgeDistances;':''}
        ${lane?'laneWear=trackLane;':''}
        vPoint=position;finishUV=uv;vFinish=${tagged?'finishId':'0.'};`);
