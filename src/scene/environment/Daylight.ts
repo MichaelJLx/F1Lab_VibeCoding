@@ -1,6 +1,7 @@
 import * as T from 'three';
 import type {CircuitTrack} from '../../tracks/CircuitTrack';
 import {FrameBudget} from '../FrameBudget';
+import {CircuitLight,cloudBanks} from './SpaLight';
 import {Scenery} from './Scenery';
 
 // One sky for the background and the low-frequency reflections on paint and glass.
@@ -12,29 +13,42 @@ function atmosphere(direction:T.Vector3){
  noise.wrapS=noise.wrapT=T.RepeatWrapping;noise.generateMipmaps=true;
  noise.minFilter=T.LinearMipmapLinearFilter;noise.magFilter=T.LinearFilter;noise.needsUpdate=true;
  const sky=new T.Mesh(new T.SphereGeometry(1,32,16),new T.ShaderMaterial({
-   uniforms:{sun:{value:direction},cloud:{value:noise}},
+   uniforms:{probe:{value:false},eye:{value:new T.Vector3()},travel:{value:new T.Vector2()},overcast:{value:0},sun:{value:direction},cloud:{value:noise}},
    side:T.BackSide,depthWrite:false,
    vertexShader:`varying vec3 ray;
    void main(){
      ray=position;
      gl_Position=(projectionMatrix*vec4(mat3(viewMatrix)*position,1.)).xyww;
    }`,
-   fragmentShader:`uniform vec3 sun;uniform sampler2D cloud;varying vec3 ray;
+   fragmentShader:`uniform float overcast;uniform vec3 sun;uniform sampler2D cloud;varying vec3 ray;
+   uniform bool probe;
+   uniform vec2 travel;uniform vec3 eye;
+   ${cloudBanks}
    void main(){
      vec3 d=normalize(ray);
      float y=max(d.y,0.);
      float mu=max(dot(d,sun),0.);
-     vec3 c=mix(vec3(.76,.87,.96),vec3(.065,.26,.59),1.-exp(-3.1*y));
-     vec2 uv=d.xz/(.16+y)*.028;
-     float f=.53*texture2D(cloud,uv).r+.26*texture2D(cloud,uv*2.17).r+
-       .14*texture2D(cloud,uv*4.53).r+.07*texture2D(cloud,uv*9.1).r;
-     float cover=smoothstep(.51,.76,f)*smoothstep(.01,.22,y);
-     c=mix(c,vec3(.76,.82,.89)+.64*f,cover);
-     c+=vec3(1.,.91,.72)*(.36*pow(mu,9.)+1.6*pow(mu,280.)+14.*smoothstep(.99992,.99998,mu));
-     c=mix(vec3(.10,.135,.072),c,smoothstep(-.17,0.,d.y));
+     vec2 sky=probe?730.*d.xz/max(y,.06):eye.xz+(730.-eye.y)*d.xz/max(y,.06)+travel;
+     vec2 st=sky*.000017;
+     float billow=.5*texture2D(cloud,st).r+.27*texture2D(cloud,st*2.2).r+
+        .15*texture2D(cloud,st*5.3).r+.08*texture2D(cloud,st*11.8).r;
+     float bankCover=bank(sky);
+     float mask=smoothstep(.39,.69,billow+.34*bankCover-.115);
+     float altitude=1.-exp(-3.6*y);
+     vec3 blue=mix(vec3(.63,.77,.99),vec3(.042,.174,.465),altitude);
+     vec3 vapour=mix(vec3(1.66,1.57,1.42),vec3(.42,.51,.65),smoothstep(.39,.93,billow+bankCover*.22));
+     vapour+=vec3(1.3,1.15,.98)*pow(mu,12.)*(1.-.79*mask);
+     vec3 c=mix(blue,vapour,mask);
+     c+=vec3(1.,.83,.60)*(.64*pow(mu,8.)+1.9*pow(mu,163.)+
+        (probe?0.:16.*smoothstep(.99989,.99998,mu)))*(1.-.6*mask);
+     c=mix(c,vec3(.43,.49,.55)*(.98+.85*(billow-.5)-.22*y),overcast);
+     c=mix(vec3(.76,.845,.96)-vec3(.33,.34,.39)*overcast,c,smoothstep(.02,.19,y));
+     c=mix(vec3(.066,.071,.049),c,smoothstep(-.10,.01,d.y));
      gl_FragColor=vec4(c,1.);
      #include <tonemapping_fragment>
      #include <colorspace_fragment>
+     // Match the horizon to fully attenuated scenery across the skyline.
+     gl_FragColor.rgb=mix(gl_FragColor.rgb,vec3(.69,.74,.755),overcast*(1.-smoothstep(.04,.4,y)));
    }`
  }));
  sky.frustumCulled=false;sky.renderOrder=999;sky.raycast=()=>{};
@@ -42,19 +56,21 @@ function atmosphere(direction:T.Vector3){
 }
 
 export class Daylight{
- readonly direction=new T.Vector3(.65,.88,-.45).normalize();
- private sun=new T.DirectionalLight(0xfff1d7,2.6);
+ readonly direction=new T.Vector3(.65,.59,-.45).normalize();
+ private sun=new T.DirectionalLight(0xfff1dc,3.48);
  private sky=atmosphere(this.direction);
- private env:T.WebGLRenderTarget;
  private landscape?:Scenery;
- private skyLight=new T.HemisphereLight(0xd6ebff,0x928677,1.04);
+ readonly light=new CircuitLight(this.direction);
+ private readonly skies=new Map<number,T.WebGLRenderTarget>();
+ private readonly initialAzimuth=Math.atan2(-.45,.65);
+ private skyLight=new T.HemisphereLight(0xc8dfff,0x928677,.83);
  private haze=new T.FogExp2(0xdde6ec,.00078);
  private seconds=0;
  private previous=new T.Matrix4();
  private dirty=true;
  private budget=new FrameBudget();
  private deviceRatio=1;
- constructor(private renderer:T.WebGLRenderer,scene:T.Scene){
+ constructor(private renderer:T.WebGLRenderer,private scene:T.Scene){
    const {sun}=this;
    renderer.toneMapping=T.ACESFilmicToneMapping;
    renderer.toneMappingExposure=1.02;
@@ -67,17 +83,50 @@ export class Daylight{
    sun.shadow.camera.updateProjectionMatrix();
    sun.shadow.bias=-.00016;sun.shadow.normalBias=.014;sun.shadow.radius=1.6;
    sun.position.copy(this.direction).multiplyScalar(22);
-   const skyScene=new T.Scene(),pmrem=new T.PMREMGenerator(renderer);
-   skyScene.add(this.sky.sky);
-   this.env=pmrem.fromScene(skyScene,0,.1,10,{size:128});
-   pmrem.dispose();
-   scene.environment=this.env.texture;scene.environmentIntensity=.83;
    scene.add(this.sky.sky,sun,sun.target,this.skyLight);
    scene.fog=this.haze;
  }
- attach(track:CircuitTrack){
+ // Capture the sky alone, never the car, track or the analytic solar disc.
+ // Three distinct films are possible. Reuse each convolution for the session.
+ private environment(){
+   const u=this.sky.sky.material.uniforms;
+   // Bound the cache even if a future mode feeds continuously varying film.
+   const key=this.overcast<.24?0:this.overcast<.75 ? .49 : 1;
+   let env=this.skies.get(key);
+   if(!env){
+     const sphere=this.sky.sky.clone(),sky=new T.Scene(),generator=new T.PMREMGenerator(this.renderer);
+     const dir=u.sun.value,cover=u.overcast.value;
+     sky.add(sphere);
+     u.probe.value=true;u.overcast.value=key;
+     u.sun.value=new T.Vector3(.65,.59,-.45).normalize();
+     try{
+       env=generator.fromScene(sky,0,.1,10,{size:64});
+       this.skies.set(key,env);
+     }finally{
+       u.probe.value=false;u.overcast.value=cover;u.sun.value=dir;generator.dispose();
+     }
+   }
+   this.scene.environment=env.texture;
+   this.scene.environmentIntensity=.72-.17*this.overcast;
+ }
+ private overcast=0;
+ setWater(track:CircuitTrack,water:number){
+   const wet=this.overcast=Math.min(1,water*1.75);
+   const mat=track.road.material as T.MeshStandardMaterial;
+   mat.roughness=1-.18*wet;
+   this.sky.sky.material.uniforms.overcast.value=wet;
+   this.haze.color.setHex(0xc0d3e6).lerp(new T.Color(0xacb6c1),wet);
+   mat.color.setHex(0x636567).multiplyScalar(1-.29*wet);
+   mat.envMapIntensity=.37+.19*wet;
+   this.sun.intensity=3.48-3.14*wet;
+   this.environment();
+   this.dirty=true;
+ }
+ attach(track:CircuitTrack,path:T.CatmullRomCurve3,water:number){
    this.landscape?.dispose();
-   this.landscape=Scenery.load(track);
+   this.light.reset();
+   this.landscape=Scenery.load(track,this.light,path);
+   this.setWater(track,water);
    track.road.traverse(o=>{if(o instanceof T.Mesh)o.receiveShadow=true;});
    track.curbs.receiveShadow=true;
    this.dirty=true;
@@ -97,22 +146,29 @@ export class Daylight{
    this.deviceRatio=Math.max(1,Math.min(devicePixelRatio,2,Math.sqrt(3500000/(width*height))));
    this.renderer.setPixelRatio(this.deviceRatio);
  }
- update(camera:T.PerspectiveCamera,car:T.Group|undefined,dt:number,running:boolean,hide:boolean,wing:number,flowVisible=false){
+ update(camera:T.PerspectiveCamera,car:T.Group|undefined,dt:number,running:boolean,hide:boolean,wing:number,flowVisible=false,windX=0,windZ=0){
    const distance=car?camera.position.distanceTo(car.position):0;
    const outside=!!this.landscape && !hide;
    this.sky.sky.visible=outside;
    // Keep the same shader variant on inspection and circuit changes.
-   this.haze.density=outside ? .00116/(1+Math.max(0,camera.position.y-110)*.006) : 0;
+   this.haze.density=outside ? (.00116+.0067*this.overcast*this.overcast)/(1+Math.max(0,camera.position.y-110)*.006) : 0;
    this.skyLight.groundColor.setHex(hide?0xe5e3dc:0x928677);
-   this.skyLight.intensity=hide?2.3:1.04;
+   this.skyLight.intensity=hide?2.3:.83+.72*this.overcast;
    this.landscape?.update(outside);
    if(!car)return;
    // Drift through the afternoon in simulation time, never rotate the sun with the car.
    if(running){
      this.seconds+=dt;
-     const angle=.000073*this.seconds;
-     this.direction.set(.65*Math.cos(angle)+.45*Math.sin(angle),.88-.14*Math.sin(angle),.65*Math.sin(angle)-.45*Math.cos(angle)).normalize();
    }
+   if(running||this.dirty){
+     const angle=.000073*this.seconds;
+     this.direction.set(.65*Math.cos(angle)+.45*Math.sin(angle),.59-.14*Math.sin(angle),.65*Math.sin(angle)-.45*Math.cos(angle)).normalize();
+   }
+   const exposure=this.light.update(camera,car.scale.x,running?dt:0,this.overcast,windX,windZ,hide);
+   this.renderer.toneMappingExposure=hide?1.02:exposure;
+   this.sky.sky.material.uniforms.travel.value.copy(this.light.travel);
+   this.sky.sky.material.uniforms.eye.value.copy(camera.position).multiplyScalar(1/car.scale.x);
+   this.scene.environmentRotation.y=this.initialAzimuth-Math.atan2(this.direction.z,this.direction.x);
    const visible=!hide && distance<220;
    this.sun.shadow.intensity=visible?1:0;
    car.updateMatrix();
@@ -132,6 +188,8 @@ export class Daylight{
  get sceneScale(){return Math.max(.85/this.deviceRatio,this.budget.quality);}
  private lastWing=-1;
  dispose(){
-   this.landscape?.dispose();this.sun.shadow.dispose();this.sky.noise.dispose();this.env.dispose();
+   this.light.dispose();
+   for(const env of this.skies.values())env.dispose();
+   this.landscape?.dispose();this.sun.shadow.dispose();this.sky.noise.dispose();
  }
 }

@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {densityAt,circuitDensity} from '../../src/simulation/vehicle/Atmosphere';
 import {nominalGap,platformForces} from '../../src/simulation/vehicle/AeroPlatform';
-import {energyWindow,lapRechargeLimit,deploymentLimit,Gearbox} from '../../src/simulation/vehicle/Gearbox';
+import {energyWindow,lapRechargeLimit,deploymentLimit,Gearbox,fuelEnergyLimit,combustionPower,ratios} from '../../src/simulation/vehicle/Gearbox';
+import {conditions,filmGrip,waterDrag} from '../../src/simulation/vehicle/Conditions';
+import {tyreCompounds,type TyreCompound} from '../../src/simulation/vehicle/TyreCompound';
+import {calibrateGearing} from '../../scripts/vehicles/calibrate-gearing.mjs';
 import {LateralDynamics,lateralParameters} from '../../src/simulation/vehicle/LateralDynamics';
 import {Suspension,corners,tyreCapacity} from '../../src/simulation/vehicle/Suspension';
 import {Tyre} from '../../src/simulation/vehicle/Tyre';
@@ -22,6 +25,70 @@ test('dynamic pressure, altitude and yaw change the forces on the car',()=>{
  assert.ok(mexico>.95 && mexico<1.02 && spa>1.16 && spa<1.2);
  close(aero(40,0,mexico).drag/aero(40,0,spa).drag,mexico/spa);
  close(aero(40,0,mexico).downforce/aero(40,0,spa).downforce,mexico/spa);
+});
+
+test('relative wind, air temperature and floor-edge clearance affect loads independently',()=>{
+ const air=new LateralDynamics().suspension;
+ air.headwind=5;air.crosswind=-6;air.setInlet(55,2);
+ close(air.airSpeed,Math.hypot(60,4));close(air.beta,Math.atan2(-4,60));
+ assert.ok(circuitDensity('be-1925',418,34)<circuitDensity('be-1925',418,15));
+ const floor=(roll:number)=>platformForces(60,0,.018,.018,0,1.225,roll);
+ close(floor(-.025).downforce,floor(.025).downforce);
+ close(floor(-.025).floorRoll,-floor(.025).floorRoll);
+ assert.ok(floor(.025).floorRoll<0);
+ assert.ok(floor(.025).downforce<floor(0).downforce);
+ const tail=platformForces(5,0,.018,.018,Math.PI);
+ close(tail.downforce,0);assert.ok(tail.drag<0);
+ const gust=(wind:number)=>{
+   const car=new LateralDynamics();car.suspension.crosswind=wind;
+   car.longitudinalStep(h,55,0,0,0,0);car.step(h,55,0,0);
+   return car;
+ };
+ const left=gust(-6),right=gust(6);
+ close(left.yawRate,-right.yawRate);
+ assert.ok(left.vy>0 && left.yawRate<0);
+});
+
+test('water grip crosses over with tread drainage and deteriorates with speed and wear',()=>{
+ const contact=(tyre:TyreCompound,mm:number,speed=55,wear=0,kPa=160)=>
+   tyreCompounds[tyre].grip*filmGrip(tyre,mm,speed,kPa,wear);
+ const damp=conditions.damp.water,rain=conditions.rain.water;
+ close(contact('soft',0),1);close(waterDrag(0,80),0);
+ assert.ok(contact('intermediate',damp)>contact('wet',damp));
+ assert.ok(contact('wet',rain)>contact('intermediate',rain));
+ assert.ok(contact('intermediate',rain)>contact('soft',rain));
+ assert.ok(contact('wet',rain,80)<contact('wet',rain,35));
+ assert.ok(contact('wet',rain,55,.7)<contact('wet',rain));
+ assert.ok(contact('wet',rain,55,0,130)<contact('wet',rain));
+ assert.ok(waterDrag(rain,80)>waterDrag(damp,80));
+});
+
+test('inflation follows the slower carcass and standing water cools the tread',()=>{
+ const run=(weather:Tyre['weather'],core:number)=>{
+   const t=new Tyre(.35);t.weather=weather;t.wearEnabled=true;t.restore(96,0,160,0,core);
+   t.omega=50/t.radius;
+   for(let i=0;i<240;i++)t.step(h,50,0,5000,2800);
+   return t;
+ };
+ const warm=run(conditions.dry,96),cool=run(conditions.dry,70);
+ assert.ok(cool.temperature>cool.coreTemperature && cool.pressure<warm.pressure);
+ assert.ok(run(conditions.rain,96).temperature<warm.temperature);
+ assert.ok(run(conditions.hot,96).temperature>warm.temperature);
+});
+
+test('gearing follows archived telemetry and boost recovers gradually after a lift',()=>{
+ assert.deepEqual([...ratios],calibrateGearing().map(row=>row.ratio));
+ close(fuelEnergyLimit(9000),2595);close(fuelEnergyLimit(10500),3000);
+ close(fuelEnergyLimit(13000),3000);close(combustionPower(11000),400000);
+ const box=new Gearbox();box.index=6;box.deploymentAllowed=false;box.boost=1;
+ const full=box.update(0,75);
+ for(let i=0;i<240;i++)box.update(h,75);
+ box.throttle=1;
+ const initial=box.update(h,75);
+ for(let i=0;i<120;i++)box.update(h,75);
+ const recovered=box.update(h,75);
+ assert.ok(initial<.8*full && recovered>.95*full && recovered<full);
+ assert.equal(box.index,6);
 });
 
 test('sprung mass and hubs together account for one vehicle mass on crests and dips',()=>{
@@ -91,6 +158,8 @@ test('normal deployment follows road speed, motor torque and available pack ener
  for(const [kmh,kw] of [[120,350],[290,350],[320,200],[340,100],[343,40],[345,0],[360,0]])
    close(deploymentLimit(kmh/3.6),kw*1000);
  const box=new Gearbox();box.consumption=true;box.index=6;
+ // Compare deployment at identical, settled boost.
+ box.boost=1;box.throttle=1;
  const run=(roadSpeed:number)=>{
    const force=box.update(h,75,roadSpeed);
    box.account(roadSpeed,force,h,force,force*75,75);

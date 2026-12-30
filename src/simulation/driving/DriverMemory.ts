@@ -1,7 +1,7 @@
 import type {GroupMemory,Strategy} from './LapLearning';
-// Old braking/traction limits were learned without rolling resistance
-// and the speed-dependent motor limit. Keep past laps for comparison.
-const physicsRevision=1;
+// Relearn braking and traction after the gearing and thermal model update.
+// Past lap times are still loaded for comparison.
+const physicsRevision=2;
 // Spa stores kerb allowances where other venues use line weights.
 const revisionFor=(key:string)=>key==='f1lab.spa.driver.v1'||key.startsWith('f1lab.spa.driver.v1.')?5:4;
 function validStrategy(s:Strategy){

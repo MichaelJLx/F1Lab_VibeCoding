@@ -1,6 +1,6 @@
 import * as T from 'three';
 
-type Bay={v:T.Vector3;out:T.Vector3};
+import {corner,type Span} from './BuildingStrip';
 
 // The steps, seats and stairs are pre-lit in the texture. Each bank needs
 // only a sloping face and a plinth, with real canopy supports in front.
@@ -30,7 +30,8 @@ function seating(){
  }
  const texture=new T.CanvasTexture(image);
  texture.colorSpace=T.SRGBColorSpace;texture.wrapT=T.RepeatWrapping;
- texture.anisotropy=4;
+ // Let the mip chain integrate entire seat rows at grazing angles.
+ texture.anisotropy=2;
  return texture;
 }
 
@@ -39,28 +40,16 @@ export class Grandstands{
  private uv:number[]=[];
  private colors:number[]=[];
  private indices:number[]=[];
- add(bays:(Bay|undefined)[],rows:number,covered:boolean){
-   const depth=rows*.79,height=rows*.4;
-   // Neighbouring sections share the same cut, even on an outside bend.
-   const corner=({v,out}:Bay,next:Bay|undefined,side:number,rear:number)=>{
-     const point=v.clone().addScaledVector(out,depth*rear);
-     if(next)return point.lerp(next.v.clone().addScaledVector(next.out,depth*rear),.5);
-     return point.addScaledVector(new T.Vector3(-out.z,0,out.x),4*side);
-   };
-   for(const [i,bay] of bays.entries()){
-     if(!bay || (!bays[i-1]&&!bays[i+1]))continue;
-     const first=this.positions.length/3;
-     const direction=bays[i+1]?bays[i+1]!.v.clone().sub(bay.v):bay.v.clone().sub(bays[i-1]!.v);
-     const sign=Math.sign(direction.z*bay.out.x-direction.x*bay.out.z);
-     for(const side of [-1,1])for(const rear of [0,1]){
-       const p=corner(bay,bays[i+side],sign*side,rear);
-       this.positions.push(p.x,p.y+2.26+rear*height,p.z);
-       this.uv.push(side<0?0:1,rear*rows/16);
-       const gain=covered?(rear?.28:.78):(rear?.78:.96);
-       this.colors.push(gain,gain,gain);
-     }
-     this.indices.push(first,first+1,first+2,first+2,first+1,first+3);
+ add(span:Span,rows:number,covered:boolean){
+   const first=this.positions.length/3;
+   for(const [i,cut] of span.entries())for(const rear of [0,1]){
+     const p=corner(cut,rear*rows*.79,2.26+rear*rows*.4);
+     this.positions.push(p.x,p.y,p.z);
+     this.uv.push(i,rear*rows/16);
+     const gain=covered?(rear?.28:.78):(rear?.78:.96);
+     this.colors.push(gain,gain,gain);
    }
+   this.indices.push(first,first+1,first+2,first+2,first+1,first+3);
  }
  mesh(){
    const g=new T.BufferGeometry();
@@ -69,7 +58,7 @@ export class Grandstands{
    g.setAttribute('uv',new T.Float32BufferAttribute(this.uv,2));
    g.setIndex(this.indices);
    const mesh=new T.Mesh(g,new T.MeshBasicMaterial({map:seating(),side:T.DoubleSide,vertexColors:true}));
-   mesh.name='Grandstand seating';
+   mesh.name='Grandstand seating';mesh.userData.trackShadow=true;
    return mesh;
  }
 }

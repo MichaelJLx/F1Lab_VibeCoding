@@ -30,16 +30,31 @@ type Hub={pivot:T.Group,base:T.Vector3};
 // Each branch pivots at its inboard mount. The upright end follows the same
 // hub transform as the wheel, including steering; normals follow the arm frame.
 export function bindSuspensionLinks(chassis:T.Group,wheels:Record<string,Hub>){
- const buffers=new Map<T.BufferGeometry,{pos:T.BufferAttribute,normal:T.BufferAttribute}>();
+ type Upload={pos:T.BufferAttribute,normal:T.BufferAttribute,ranges:number[][],dirty:boolean};
+ const buffers=new Map<T.BufferGeometry,Upload>();
+ const frames=new Map<T.Mesh,T.Matrix4>();
+ const pivots=new Set<T.Group>();
+ function hubTransform(inverse:T.Matrix4,wheel:Hub){
+   pivots.add(wheel.pivot);
+   return {inverse,wheel,offset:new T.Matrix4().makeTranslation(-wheel.base.x,-wheel.base.y,-wheel.base.z),
+     matrix:new T.Matrix4().multiplyScalar(0),normal:new T.Matrix3(),changed:false};
+ }
+ const hubs=new Map<string,ReturnType<typeof hubTransform>>();
  const links=rig.links.map(link=>{
    const mesh=chassis.getObjectByName(link.group)?.children[link.primitive] as T.Mesh;
    if(!mesh?.isMesh)throw new Error('Suspension rig does not match '+link.group);
    let attributes=buffers.get(mesh.geometry);
    if(!attributes){
      const clone=(name:string)=>{const source=mesh.geometry.getAttribute(name),array=new Float32Array(source.count*3);for(let i=0;i<source.count;i++){array[i*3]=source.getX(i);array[i*3+1]=source.getY(i);array[i*3+2]=source.getZ(i);}const result=new T.BufferAttribute(array,3).setUsage(T.DynamicDrawUsage);mesh.geometry.setAttribute(name,result);return result;};
-     attributes={pos:clone('position'),normal:clone('normal')};buffers.set(mesh.geometry,attributes);
+     attributes={pos:clone('position'),normal:clone('normal'),ranges:[],dirty:false};buffers.set(mesh.geometry,attributes);
    }
    const {pos,normal}=attributes;
+   attributes.ranges.push(...link.ranges);
+   let inverse=frames.get(mesh);
+   if(!inverse){inverse=new T.Matrix4();frames.set(mesh,inverse);}
+   const id=mesh.id+'-'+link.corner;
+   let hub=hubs.get(id);
+   if(!hub){hub=hubTransform(inverse,wheels[link.corner]);hubs.set(id,hub);}
    const vertices=link.ranges.flatMap(([a,b])=>Array.from({length:b-a+1},(_,i)=>a+i));
    const rest=vertices.map(i=>new T.Vector3().fromBufferAttribute(pos,i));
    const span=Math.max(.001,link.outer-link.inner),inner=rest.filter(v=>Math.abs(v.x)<link.inner+span*.12),outer=rest.filter(v=>Math.abs(v.x)>link.outer-span*.10);
@@ -63,21 +78,43 @@ export function bindSuspensionLinks(chassis:T.Group,wheels:Record<string,Hub>){
      data[j+7]=T.MathUtils.smoothstep(w,0,.14);
      data[j+8]=T.MathUtils.smoothstep(w,.82,1);
    });
-   return {mesh,pos,normal,vertices,data,bones,end,upright:link.upright,ranges:link.ranges,last:new T.Matrix4().multiplyScalar(0),wheel:wheels[link.corner]};
+   return {attributes,hub,vertices,data,bones,end,upright:link.upright};
  });
- const matrix=new T.Matrix4(),offset=new T.Matrix4(),rotation=new T.Matrix3();
+ // Merge adjacent strips once. A culled mesh may go many frames without
+ // uploading, so the next upload must cover every moving strip in the buffer.
+ for(const buffer of buffers.values()){
+   const merged:number[][]=[];
+   for(const [start,end] of buffer.ranges.sort((a,b)=>a[0]-b[0])){
+     const previous=merged[merged.length-1];
+     if(previous&&start<=previous[1]+32)previous[1]=Math.max(previous[1],end);
+     else merged.push([start,end]);
+   }
+   buffer.ranges=merged;
+ }
+ const matrix=new T.Matrix4();
  const end=new T.Vector3(),direction=new T.Vector3(),origin=new T.Vector3();
  const turn=new T.Quaternion(),stretch=new T.Matrix4();
  return ()=>{
+   for(const pivot of pivots)pivot.updateWorldMatrix(true,false);
+   for(const [mesh,inverse] of frames){
+     mesh.updateWorldMatrix(true,false);
+     inverse.copy(mesh.matrixWorld).invert();
+   }
+   for(const hub of hubs.values()){
+     matrix.multiplyMatrices(hub.inverse,hub.wheel.pivot.matrixWorld).multiply(hub.offset);
+     hub.changed=false;
+     for(let i=0;i<16;i++){
+       if(Math.abs(matrix.elements[i]-hub.matrix.elements[i])<1e-6)continue;
+       hub.changed=true;hub.matrix.copy(matrix);hub.normal.getNormalMatrix(matrix);break;
+     }
+   }
    for(const link of links){
-     const {mesh,pos,normal,vertices,data,wheel,ranges,last,bones}=link;
-     mesh.updateWorldMatrix(true,false);wheel.pivot.updateWorldMatrix(true,false);
-     offset.makeTranslation(-wheel.base.x,-wheel.base.y,-wheel.base.z);
-     matrix.copy(mesh.matrixWorld).invert().multiply(wheel.pivot.matrixWorld).multiply(offset);
-     if(matrix.elements.every((value,i)=>Math.abs(value-last.elements[i])<1e-6))continue;
-     last.copy(matrix);
-     if(link.upright)rotation.getNormalMatrix(matrix);
-     else{
+     if(!link.hub.changed)continue;
+     const {attributes,vertices,data,bones}=link;
+     const {pos,normal}=attributes;
+     attributes.dirty=true;
+     const {matrix,normal:rotation}=link.hub;
+     if(!link.upright){
        end.copy(link.end).applyMatrix4(matrix);
        for(const bone of bones){
          // R * (I + (stretch - 1) d dᵀ) about the inboard socket.
@@ -97,17 +134,30 @@ export function bindSuspensionLinks(chassis:T.Group,wheels:Record<string,Hub>){
        const x=data[j],y=data[j+1],z=data[j+2];
        const m=link.upright?hub:bone.transform.elements;
        const arm=link.upright?1:data[j+7],joint=link.upright?0:data[j+8];
-       for(let r=0;r<3;r++){
-         const transformed=m[r]*x+m[r+4]*y+m[r+8]*z+m[r+12];
-         const v=data[j+r]*(1-arm)+arm*transformed;
-         positions[at+r]=joint===0?v:v+(hub[r]*x+hub[r+4]*y+hub[r+8]*z+hub[r+12]-v)*joint;
+       let px=m[0]*x+m[4]*y+m[8]*z+m[12];
+       let py=m[1]*x+m[5]*y+m[9]*z+m[13];
+       let pz=m[2]*x+m[6]*y+m[10]*z+m[14];
+       if(arm!==1){
+         px=x*(1-arm)+arm*px;py=y*(1-arm)+arm*py;pz=z*(1-arm)+arm*pz;
        }
+       if(joint!==0){
+         px+=(hub[0]*x+hub[4]*y+hub[8]*z+hub[12]-px)*joint;
+         py+=(hub[1]*x+hub[5]*y+hub[9]*z+hub[13]-py)*joint;
+         pz+=(hub[2]*x+hub[6]*y+hub[10]*z+hub[14]-pz)*joint;
+       }
+       positions[at]=px;positions[at+1]=py;positions[at+2]=pz;
        const n=link.upright?rotation.elements:bone.normal.elements;
        const a=data[j+3],b=data[j+4],c=data[j+5];
        const nx=n[0]*a+n[3]*b+n[6]*c,ny=n[1]*a+n[4]*b+n[7]*c,nz=n[2]*a+n[5]*b+n[8]*c;
        const length=Math.sqrt(nx*nx+ny*ny+nz*nz)||1;
        normals[at]=nx/length;normals[at+1]=ny/length;normals[at+2]=nz/length;
      }
+   }
+   for(const buffer of buffers.values()){
+     if(!buffer.dirty)continue;
+     buffer.dirty=false;
+     const {pos,normal,ranges}=buffer;
+     pos.clearUpdateRanges();normal.clearUpdateRanges();
      for(const [start,end] of ranges){pos.addUpdateRange(start*3,(end-start+1)*3);normal.addUpdateRange(start*3,(end-start+1)*3);}
      pos.needsUpdate=true;normal.needsUpdate=true;
    }

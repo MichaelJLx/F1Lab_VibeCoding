@@ -1,0 +1,9 @@
+{
+  "source": "public/vehicles/rb22/model.glb",
+  "cellMetres": 0.0025,
+  "frontArea": 1.49932,
+  "sideArea": 3.6516,
+  "sideCentreZ": -0.12812,
+  "sideCentreHeight": 0.48689,
+  "floorRmsHalfWidth": 0.45794
+}

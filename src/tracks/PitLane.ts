@@ -1,3 +1,4 @@
+import {SurfaceMaterial,safetyMesh,wallFinish} from './SurfaceMaterial';
 import * as T from 'three';
 import type {CircuitTrack} from './CircuitTrack';
 
@@ -209,7 +210,8 @@ export class PitLane {
  }
  // Modelled divider in the available median. Both ends stop before the merge paint.
  fence(){
-   const frame:number[]=[],wire:number[]=[];
+   const frame:number[]=[],wire:number[]=[],uv:number[]=[],meshUV:number[]=[],finish:number[]=[];
+   let station=0;
    const posts:T.Vector3[]=[];
    const baseHeight=.55,meshHeight=1.45,pitch=.16;
    const runs=this.dividerSegments();
@@ -230,33 +232,40 @@ export class PitLane {
      };
      // A continuous low wall and top rail give the mesh a readable silhouette.
      for(const [bottom,top,radius] of [[0,baseHeight,.14],[1.98,2.02,.025]]){
+       const add=(p:T.Vector3,x:number,y:number)=>{
+         frame.push(...p.toArray());uv.push(station+x,y);
+         finish.push(bottom>0?wallFinish.steel:wallFinish.concrete);
+       };
        for(const x of [0,length]){
          if(x===0?start:end)continue;
          const l=point(x,bottom,-radius),r=point(x,bottom,radius),u=point(x,top,-radius),v=point(x,top,radius);
-         for(const p of [l,r,u,r,v,u])frame.push(...p.toArray());
+         add(l,x,bottom);add(r,x+2*radius,bottom);add(u,x,top);
+         add(r,x+2*radius,bottom);add(v,x+2*radius,top);add(u,x,top);
        }
        const section=[[-radius,bottom],[-radius,top],[radius,top],[radius,bottom]];
        for(let k=0;k<3;k++){
          const [x,y]=section[k],[u,v]=section[k+1];
-         for(const p of [point(0,y,x),point(length,y,x),point(0,v,u),point(length,y,x),point(length,v,u),point(0,v,u)])frame.push(...p.toArray());
+         for(const [d,h,t] of [[0,y,x],[length,y,x],[0,v,u],[length,y,x],[length,v,u],[0,v,u]])
+           add(point(d,h,t),d,y===v?h+t:h);
        }
      }
-     // Clip both diagonal families to the panel perimeter.
-     for(let t=-meshHeight;t<length;t+=pitch){
-       const x0=Math.max(t,0),x1=Math.min(t+meshHeight,length);
-       if(x1<=x0)continue;
-       for(const rising of [true,false]){
-         const h=(x:number)=>baseHeight+(rising?x-t:meshHeight-x+t);
-         wire.push(...point(x0,h(x0)).toArray(),...point(x1,h(x1)).toArray());
-       }
+     // Physical mesh pitch with mipmapped coverage, even far down the straight.
+     for(const [x,y] of [[0,0],[length,0],[0,meshHeight],[length,0],[length,meshHeight],[0,meshHeight]]){
+       wire.push(...point(x,baseHeight+y).toArray());
+       meshUV.push((station+x)/(2*pitch),y/(2*pitch));
      }
+     station+=length;
    }
    const geometry=(v:number[])=>new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(v,3));
    const group=new T.Group();group.name='Pit divider';
-   const wall=geometry(frame);wall.computeVertexNormals();
-   group.add(new T.Mesh(wall,new T.MeshStandardMaterial({color:0x939590,roughness:.88,side:T.DoubleSide})));
-   group.add(new T.LineSegments(geometry(wire),new T.LineBasicMaterial({color:0x465150,transparent:true,opacity:.48,depthWrite:false})));
-   const uprights=new T.InstancedMesh(new T.BoxGeometry(.075,2,.075),new T.MeshStandardMaterial({color:0x606b6a,roughness:.7}),posts.length);
+   const wall=geometry(frame);
+   wall.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+   wall.setAttribute('finishId',new T.Uint8BufferAttribute(finish,1));wall.computeVertexNormals();
+   group.add(new T.Mesh(wall,new SurfaceMaterial('wall',{color:0x9c9e99,roughness:.88,side:T.DoubleSide})));
+   const mesh=geometry(wire);mesh.setAttribute('uv',new T.Float32BufferAttribute(meshUV,2));mesh.computeVertexNormals();
+   const net=safetyMesh();net.color.setHex(0x586261);
+   group.add(new T.Mesh(mesh,net));
+   const uprights=new T.InstancedMesh(new T.BoxGeometry(.075,2,.075),new SurfaceMaterial('steel',{color:0x758180,roughness:.48,metalness:.54}),posts.length);
    posts.forEach((p,i)=>uprights.setMatrixAt(i,new T.Matrix4().makeTranslation(p.x,p.y+1,p.z)));
    group.add(uprights);return group;
  }
@@ -397,6 +406,8 @@ export class PitLane {
      if(y!==undefined && Math.abs(y-v.y)<2)v.y=y;
    }
    const base=geometry(pos);base.setAttribute('uv',new T.Float32BufferAttribute(uv,2));base.computeVertexNormals();
-   return {road:new T.Mesh(base,asphalt),paint:new T.Mesh(geometry(paint).setAttribute('color',new T.Float32BufferAttribute(colors,3)),new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}))};
+   const lines=geometry(paint).setAttribute('color',new T.Float32BufferAttribute(colors,3));
+   lines.computeVertexNormals();
+   return {road:new T.Mesh(base,asphalt),paint:new T.Mesh(lines,new SurfaceMaterial('paint',{vertexColors:true,side:T.DoubleSide}))};
  }
 }

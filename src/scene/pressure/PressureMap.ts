@@ -46,7 +46,7 @@ export function pressureMap(car:T.Group){
    if(!(mesh instanceof T.Mesh))return;
    let part=0;
    for(let p:T.Object3D|null=mesh;p&&p!==car;p=p.parent){
-     if(/^(FL|FR|RL|RR)$/.test(p.name))return;
+     if(/^(FL|FR|RL|RR)$/.test(p.name)||p.name.startsWith('driver-'))return;
      if(p.name==='front-wing')part=1;if(p.name==='rear-wing')part=2;if(p.name==='floor')part=3;
    }
    const source=Array.isArray(mesh.material)?mesh.material:[mesh.material];

@@ -1,5 +1,5 @@
 import {PlankContact} from './PlankContact';
-import {nominalGap,platformForces,frontStation,rearStation,staticRake,staticDrop,rootClearance,pivotHeight} from './AeroPlatform';
+import {nominalGap,platformForces,frontStation,rearStation,staticRake,staticDrop,rootClearance,pivotHeight,sideCentre} from './AeroPlatform';
 /** Four contact patches and sprung-body heave/roll/pitch. SI, +X left, +Z forward.
  * Parameters are explicit engineering estimates, not team telemetry calibration.
  * Wheel displacement is relative to the local road tangent. */
@@ -23,6 +23,13 @@ export class Suspension {
  get frontGap(){return nominalGap.front+this.heave-frontStation*this.pitch-this.frontRoad;}
  get rearGap(){return nominalGap.rear+this.heave-rearStation*this.pitch-this.rearRoad;}
  roll=0;pitch=0;heave=0;rollRate=0;pitchRate=0;heaveRate=0;frontDownforce=0;downforce=0;drag=0;
+ headwind=0;crosswind=0;airSpeed=0;
+ film:Record<Corner,number>={FL:1,FR:1,RL:1,RR:1};
+ setInlet(v:number,vy:number){
+   const axial=v+this.headwind,across=vy+this.crosswind;
+   this.airSpeed=Math.hypot(axial,across);
+   this.beta=Math.atan2(across,axial);
+ }
  looseDrag:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  surfaceGrip:Record<Corner,number>={FL:1,FR:1,RL:1,RR:1};
  ground:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
@@ -34,7 +41,7 @@ export class Suspension {
  loads:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  travel:Record<Corner,number>={FL:0,FR:0,RL:0,RR:0};
  constructor(public mass:number,public a:number,public b:number){this.reset();}
- reset(){this.plank.reset();this.frontRoad=this.rearRoad=this.beta=this.sideForce=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.looseDrag[k]=0;this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
+ reset(){this.plank.reset();this.airSpeed=this.headwind=this.crosswind=0;this.frontRoad=this.rearRoad=this.beta=this.sideForce=0;this.roll=this.pitch=this.heave=this.rollRate=this.pitchRate=this.heaveRate=this.frontDownforce=this.downforce=this.drag=0;for(const k of corners){this.film[k]=1;this.looseDrag[k]=0;this.surfaceGrip[k]=1;this.loads[k]=this.mass*9.81*(k[0]==='F'?this.b:this.a)/(this.a+this.b)/2;this.runout[k]=this.runoutRate[k]=this.hub[k]=this.hubRate[k]=this.travel[k]=this.ground[k]=this.groundRate[k]=0;}}
  // Each rolling patch filters only its own elevation and vertical velocity.
  sampleRoad(key:Corner,height:number,dt:number){
    if(dt<=0)return;
@@ -42,10 +49,11 @@ export class Suspension {
    this.ground[key]+=change;
    this.groundRate[key]=change/dt;
  }
- step(dt:number,speed:number,ax:number,ay:number,slope:number,verticalAcceleration=0,opening=0){
+ step(dt:number,speed:number,ax:number,ay:number,slope:number,verticalAcceleration=0,opening=0,vy=0){
  for(const patch of this.plank.patches)patch.work=0;
+ this.setInlet(speed,vy);
  const steps=Math.ceil(dt*1200);
- for(let i=0;i<steps;i++)this.integrate(dt/steps,speed,ax,ay,slope,verticalAcceleration,opening);
+ for(let i=0;i<steps;i++)this.integrate(dt/steps,ax,ay,slope,verticalAcceleration,opening);
  // Report stroke at the end of the step, in the same pose as the wheel rig.
  for(const key of corners){
    const front=key[0]==='F',z=front?this.a:-this.b;
@@ -53,9 +61,9 @@ export class Suspension {
    this.travel[key]=this.hub[key]-this.heave-this.roll*x+this.pitch*z;
  }
  }
- private integrate(dt:number,speed:number,ax:number,ay:number,slope:number,verticalAcceleration:number,opening:number){
+ private integrate(dt:number,ax:number,ay:number,slope:number,verticalAcceleration:number,opening:number){
  const p=suspensionParameters,L=this.a+this.b,g=9.81*Math.cos(slope);
- const aero=platformForces(speed,opening,this.frontGap,this.rearGap,this.beta,this.density);this.sideForce=aero.sideForce;this.downforce=aero.downforce;this.drag=aero.drag;
+ const aero=platformForces(this.airSpeed,opening,this.frontGap,this.rearGap,this.beta,this.density,this.roll);this.sideForce=aero.sideForce;this.downforce=aero.downforce;this.drag=aero.drag;
  this.frontDownforce=aero.frontDownforce;
  // Torsion resists differential wheel travel. Equal bump at both wheels
  // produces no bar force; left and right reactions always cancel in heave.
@@ -105,7 +113,9 @@ export class Suspension {
  // to them again overestimated tyre loads through compressions and crests.
  const sprungMass=this.mass-4*p.unsprungMass;
  this.heaveRate+=dt*((vertical-this.downforce)/sprungMass-verticalAcceleration);
- this.rollRate+=dt*(rollMoment+this.mass*ay*p.cgHeight)/p.rollInertia;
+ // ay already includes the wind load. Move its line of action from the road
+ // plane to the approximate centre of side pressure to avoid double counting.
+ this.rollRate+=dt*(rollMoment+this.mass*ay*p.cgHeight+aero.floorRoll-this.sideForce*sideCentre.height)/p.rollInertia;
  this.pitchRate+=dt*(pitchMoment-this.mass*(ax+9.81*Math.sin(slope))*p.cgHeight+this.frontDownforce*this.a-(this.downforce-this.frontDownforce)*this.b)/p.pitchInertia;
  // Limit sprung-body movement to suspension travel and stop velocity into a stop.
  const rollLimit=.12/(Math.max(p.frontTrack,p.rearTrack)/2);
@@ -118,7 +128,7 @@ export class Suspension {
  if(this.roll*this.rollRate>0 && Math.abs(this.roll)>=rollLimit)this.rollRate=0;
  if(this.pitch*this.pitchRate>0 && Math.abs(this.pitch)>=pitchLimit)this.pitchRate=0;
  }
- capacity(key:Corner,mu:number){const reference=this.mass*9.81*(key[0]==='F'?this.b:this.a)/(this.a+this.b)/2;return tyreCapacity(this.loads[key],reference,mu*this.surfaceGrip[key]);}
+ capacity(key:Corner,mu:number){const reference=this.mass*9.81*(key[0]==='F'?this.b:this.a)/(this.a+this.b)/2;return tyreCapacity(this.loads[key],reference,mu*this.surfaceGrip[key]*this.film[key]);}
  longitudinal(request:number,mu:number,lateralAcceleration:number){
  const f=suspensionParameters.brakeFront/2,r=(1-suspensionParameters.brakeFront)/2;
  const fractions=request<0?{FL:f,FR:f,RL:r,RR:r}:{FL:0,FR:0,RL:.5,RR:.5};

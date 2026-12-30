@@ -14,6 +14,10 @@ const datum:Record<string,number>={
 export function densityAt(altitude:number){
  return 1.225*Math.pow(1-2.25577e-5*Math.max(-500,Math.min(11000,altitude)),4.25588);
 }
-export function circuitDensity(id:string,y:number){
- return densityAt((datum[id]??0)+y);
+export function circuitDensity(id:string,y:number,air=15){
+ // Keep the local standard pressure and apply the temperature departure
+ // from the 15 °C reference session, including the altitude lapse rate.
+ const altitude=(datum[id]??0)+y;
+ const kelvin=288.15-.0065*altitude;
+ return densityAt(altitude)*(kelvin/(kelvin+air-15));
 }

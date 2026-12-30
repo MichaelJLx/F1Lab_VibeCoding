@@ -2,7 +2,7 @@ export type RearLightMode='off'|'demo'|'pit'|'transit'|'coasting'|'braking'|'rec
 export interface RearLightState{
  time:number;running:boolean;consumption:boolean;pitLimited:boolean;
  speed:number;electricKw:number;energyRatio:number;deploymentAllowed:boolean;
- flying:boolean;brake:number;throttle:number;
+ flying:boolean;brake:number;throttle:number;wet?:boolean;
 }
 // Display cadences selected for this simulator. Public FIA C14 refers detailed
 // lamp control to DOC-025/026; these numeric rates are not verified FIA values.
@@ -21,7 +21,7 @@ export class RearLight{
   let next:RearLightMode='off';
   if(s.running){
    if(s.pitLimited)next='pit';
-   else if(!s.flying)next='transit';
+   else if(!s.flying||s.wet)next='transit';
    else if(!s.consumption)next='demo';
    else if(s.speed>.1){
     if(s.brake>.01)next='braking';

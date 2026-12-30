@@ -1,13 +1,28 @@
+import type {TrackSurface} from '../../src/tracks/TrackSurface';
+import {BodyWeather} from '../../src/scene/vehicle/BodyWeather';
+import {LateralDynamics} from '../../src/simulation/vehicle/LateralDynamics';
+import {conditions} from '../../src/simulation/vehicle/Conditions';
 import catalog from '../../src/tracks/generated/circuit-summaries.json';
 import {circuitBuildings} from '../../src/scene/environment/CircuitBuildings';
-import {boardLocations} from '../../src/tracks/BrakingBoards';
+import {gantryLead} from '../../src/scene/environment/StartGantry';
+import {addTrackBoards,boardLocations} from '../../src/tracks/BrakingBoards';
+import {CircuitLight} from '../../src/scene/environment/SpaLight';
+import {edgePaint} from '../../src/scene/environment/Scenery';
+import {bindTrackWear} from '../../src/scene/environment/SpaSurface';
+import {TrackShadows} from '../../src/scene/environment/TrackShadows';
+import {SurfaceMaterial,wallFinish,vergeFinish} from '../../src/tracks/SurfaceMaterial';
 import {CircuitTrack} from '../../src/tracks/CircuitTrack';
 import {landscapeRoute} from '../../src/scene/environment/Landscape';
 import {build as buildLandscape} from '../../src/scene/environment/landscape.worker';
+import {ChaseMount,sceneNear} from '../../src/scene/camera/ChaseMount';
 import {HelmetMount} from '../../src/scene/camera/HelmetMount';
 import {CarMotion} from '../../src/scene/vehicle/CarMotion';
 import {FrameBudget} from '../../src/scene/FrameBudget';
+import {broadcastEye} from '../../src/scene/camera/Broadcast';
+import {WetBlur} from '../../src/scene/camera/WetBlur';
 import {CameraOptics} from '../../src/scene/camera/CameraOptics';
+import {RainFrame,LensFrame} from '../../src/scene/effects/RainFrame';
+import {Rain} from '../../src/scene/effects/Rain';
 import {CameraMotion} from '../../src/scene/camera/CameraMotion';
 import cameraRig from '../../vehicles/rb22/rig/cameras.json';
 import assert from 'node:assert/strict';
@@ -96,6 +111,238 @@ test('dynamic resolution copies only the rendered region and restores the full v
    }
    assert.equal(copied,5);assert.equal(painted,5);
  }finally{optics.dispose();}
+});
+
+test('track finishes share the weather clock and leave non-track materials alone',()=>{
+ const optics=new CameraOptics(),root=new T.Group();
+ const road=new SurfaceMaterial('road'),kerb=new SurfaceMaterial('kerb'),plain=new T.MeshStandardMaterial();
+ const mesh=new T.PlaneGeometry();
+ const apply=(material:T.Material)=>{
+   const program={...T.ShaderLib.standard,uniforms:{} as Record<string,T.IUniform>};
+   material.onBeforeCompile(program as any,{} as T.WebGLRenderer);
+   return program;
+ };
+ try{
+   root.add(new T.Mesh(mesh,road),new T.Mesh(mesh,plain));
+   optics.motion.bindWorld(root,road);
+   root.add(new T.Mesh(mesh,kerb));
+   const a=apply(road),b=apply(kerb),c=apply(plain);
+   assert.notEqual(road.customProgramCacheKey(),kerb.customProgramCacheKey());
+   assert.equal(a.uniforms.roadSurface.value,true);
+   assert.equal(b.uniforms.roadSurface.value,false);
+   assert.equal(a.uniforms.stoneReady.value,false);
+   assert.equal(a.uniforms.filmMm,b.uniforms.filmMm);
+   assert.ok(!c.uniforms.filmMm);
+   const frame=new RainFrame();frame.wind.set(4,-3);
+   optics.weather(undefined,.36,.05,frame,true,.28);
+   assert.deepEqual(a.uniforms.impactWind.value.toArray(),[4,-3]);
+   assert.equal(a.uniforms.filmMm.value,.28);
+   assert.equal(a.uniforms.wetSeconds.value,.05);
+   assert.equal(a.uniforms.falling.value,.36);
+   optics.weather(undefined,1,0,frame,true,1.15);
+   assert.equal(a.uniforms.wetSeconds.value,.05);
+   assert.equal(b.uniforms.filmMm.value,1.15);
+   optics.weather(undefined,1,.1,frame,false,1.15);
+   assert.equal(a.uniforms.falling.value,0);
+   assert.equal(a.uniforms.filmMm.value,1.15);
+   optics.weather(undefined,0,.1,frame);
+   assert.equal(b.uniforms.filmMm.value,0);
+ }finally{optics.dispose();road.dispose();plain.dispose();kerb.dispose();mesh.dispose();}
+});
+
+test('Spa rubber stays continuous across the start line, road, paint and kerbs',()=>{
+ const track=new CircuitTrack(circuitData('be-1925'),false);
+ const stripe=edgePaint(track);
+ track.group.add(stripe);
+ try{
+   bindTrackWear(track,stripe);
+   const road=track.road.geometry.getAttribute('trackLane'),paint=stripe.geometry.getAttribute('trackLane');
+   const kerb=track.curbs.geometry.getAttribute('trackLane');
+   for(const attr of [road,kerb,paint])assert.ok(attr.array.every(Number.isFinite));
+   assert.equal(paint.count,road.count*2);
+   let brake=false,straight=false;
+   for(let i=0;i<road.count;i++){
+     assert.ok(Math.abs(road.getX(i)-paint.getX(2*i))<.06);
+     assert.equal(road.getY(i),paint.getY(2*i+1));
+     assert.equal(road.getZ(i),paint.getZ(2*i));
+     if(road.getY(i)>.7)brake=true;
+     if(road.getZ(i)<.25)straight=true;
+   }
+   assert.ok(brake&&straight);
+   assert.equal(road.getZ(0),road.getZ(road.count-2));
+   assert.equal(road.getY(0),road.getY(road.count-2));
+ }finally{track.dispose();}
+});
+
+test('bright pass is restricted to wet lens views, bounded and restores its target',()=>{
+ const blur=new WetBlur(),screen=new T.WebGLRenderTarget(4,4),frame=new T.Texture();
+ let target=screen,passes=0;
+ const renderer={
+   getRenderTarget:()=>target,setRenderTarget:(value:T.WebGLRenderTarget)=>{target=value;},
+   render:()=>{passes++;}
+ } as unknown as T.WebGLRenderer;
+ try{
+   const size=new T.Vector2(4096,2160);
+   blur.render(renderer,frame,size);
+   assert.equal(passes,2);
+   assert.equal(target,screen);
+   blur.render(renderer,frame,size,true);
+   assert.equal(passes,5);
+   assert.equal(target,screen);
+   assert.ok(blur.highlights.image.width<=640&&blur.highlights.image.height<=280);
+   assert.ok(blur.highlights.generateMipmaps);
+   const highlights=blur.highlights;
+   blur.render(renderer,frame,size.set(960,480),true);
+   assert.equal(blur.highlights,highlights);
+   assert.equal(target,screen);
+ }finally{blur.dispose();screen.dispose();frame.dispose();}
+});
+
+test('only broadcast tree cards receive the live sight line, including late worker batches',()=>{
+ const motion=new CameraMotion(),root=new T.Group(),subject=new T.Group(),light=new CircuitLight(new T.Vector3(0,1,0));
+ const geometry=new T.PlaneGeometry(),mat=new T.MeshBasicMaterial(),plain=new T.MeshBasicMaterial();
+ const apply=(material:T.Material)=>{
+   const program={...T.ShaderLib.basic,uniforms:{} as Record<string,T.IUniform>};
+   material.onBeforeCompile(program as any,{} as T.WebGLRenderer);
+   return program;
+ };
+ const background=new T.Mesh(new T.PlaneGeometry(),plain);
+ root.add(background);
+ try{
+   motion.bindWorld(root,undefined,light);
+   geometry.setAttribute('footprint',new T.Float32BufferAttribute(new Float32Array(12),3));
+   root.add(new T.Mesh(geometry,mat));
+   const trees=apply(mat),other=apply(plain);
+   assert.ok(!other.uniforms.broadcastCar);
+   assert.notEqual(mat.customProgramCacheKey(),plain.customProgramCacheKey());
+   const aim=trees.uniforms.broadcastCar.value;
+   assert.equal(aim.w,0);
+   subject.position.set(-20,3,85);subject.scale.setScalar(1.25);
+   light.focus(subject);
+   assert.deepEqual(aim.toArray(),[-20,3,85,1.25]);
+   light.focus();assert.equal(aim.w,0);
+   light.focus(subject);light.reset();assert.equal(aim.w,0);
+ }finally{light.dispose();motion.surfaces.dispose();geometry.dispose();mat.dispose();plain.dispose();background.geometry.dispose();}
+});
+
+test('circuit lighting retains the vehicle program and clears weather between tracks',()=>{
+ const light=new CircuitLight(new T.Vector3(0,1,0)),camera=new T.PerspectiveCamera();
+ const group=new T.Group(),shadow=new TrackShadows(),material=new T.MeshStandardMaterial();
+ const mesh=new T.Mesh(new T.BoxGeometry(),material);group.add(mesh);
+ const compile=material.onBeforeCompile,key=material.customProgramCacheKey();
+ let released=0;
+ material.addEventListener('dispose',()=>released++);
+ light.bindCar(group,shadow);
+ assert.notEqual(material.customProgramCacheKey(),key);
+ light.update(camera,1.25,.5,0,-4,2);
+ assert.deepEqual(light.travel.toArray(),[2,-1]);
+ light.update(camera,1.25,0,1,6,-3);
+ assert.deepEqual(light.travel.toArray(),[2,-1]);
+ assert.equal(light.shieldLight,0);
+ light.reset();
+ assert.deepEqual(light.travel.toArray(),[0,0]);
+ assert.equal(released,0);
+ assert.notEqual(material.customProgramCacheKey(),key);
+ light.dispose();
+ assert.equal(material.onBeforeCompile,compile);
+ assert.equal(material.customProgramCacheKey(),key);
+ assert.equal(released,1);
+ mesh.geometry.dispose();shadow.dispose();
+});
+
+test('Spa tree shadows keep solid depth and restore the target on a failed cutout pass',()=>{
+ const shadows=new TrackShadows(),camera=new T.PerspectiveCamera(),scene=new T.Scene();
+ const crown=new T.Mesh(new T.PlaneGeometry(),new T.MeshBasicMaterial()),map=new T.Texture();
+ const renderer={
+   shadowMap:{needsUpdate:true},autoClear:true,
+   getRenderTarget:()=>null,setRenderTarget:()=>{},
+   render:(world:T.Scene,light:T.Camera)=>{
+     if(!light.layers.test(crown.layers)){assert.ok(renderer.autoClear);return;}
+     assert.equal(renderer.autoClear,false);
+     assert.equal((world.overrideMaterial as T.MeshBasicMaterial).map,map);
+     assert.equal(world.overrideMaterial?.alphaTest,.44);
+     throw Error('cutout');
+   }
+ };
+ const refresh=()=>shadows.update(renderer as unknown as T.WebGLRenderer,scene,camera,new T.Vector3(1,1,0).normalize());
+ try{
+   shadows.addCrown(crown,map,.44);
+   assert.throws(refresh,/cutout/);
+   assert.ok(renderer.autoClear&&renderer.shadowMap.needsUpdate);
+   assert.equal(scene.overrideMaterial,null);
+   shadows.reset();refresh();
+ }finally{crown.geometry.dispose();crown.material.dispose();map.dispose();shadows.dispose();}
+});
+
+test('track shadows reuse the tile, refresh after board impacts and restore the moving shadow pass',()=>{
+ const shadows=new TrackShadows(),scene=new T.Scene(),camera=new T.PerspectiveCamera();
+ const boards=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial(),1);
+ const sun=new T.Vector3(1,2,1).normalize(),main=new T.WebGLRenderTarget(8,8);
+ let target=main,draws=0,fail=false;
+ const renderer={
+   shadowMap:{needsUpdate:true},
+   getRenderTarget:()=>target,
+   setRenderTarget:(t:T.WebGLRenderTarget)=>{target=t;},
+   render:(world:T.Scene,light:T.Camera)=>{
+     assert.ok(light.layers.test(boards.layers));
+     assert.equal(world.overrideMaterial?.colorWrite,false);
+     assert.notEqual(target,main);
+     assert.equal(renderer.shadowMap.needsUpdate,false);
+     if(fail)throw Error('interrupted');
+     draws++;
+   }
+ };
+ const refresh=()=>shadows.update(renderer as unknown as T.WebGLRenderer,scene,camera,sun);
+ try{
+   shadows.add(boards,true);
+   refresh();camera.position.x+=4;refresh();
+   assert.equal(draws,1);
+   boards.instanceMatrix.needsUpdate=true;refresh();refresh();
+   assert.equal(draws,2);
+   camera.position.x+=30;refresh();
+   assert.equal(draws,3);
+   shadows.reset();fail=true;
+   assert.throws(refresh,/interrupted/);
+   assert.equal(target,main);
+   assert.equal(scene.overrideMaterial,null);
+   assert.equal(renderer.shadowMap.needsUpdate,true);
+   fail=false;refresh();assert.equal(draws,4);
+ }finally{
+   boards.dispose();boards.material.dispose();boards.geometry.dispose();main.dispose();shadows.dispose();
+ }
+});
+
+test('rain follows camera velocity, scales by weather and stops on pause or a cut',()=>{
+ const rain=new Rain(1.25),camera=new T.PerspectiveCamera();
+ const {material,geometry}=rain.mesh;
+ const {velocity,seconds}=material.uniforms;
+ try{
+   rain.update(camera,'follow',.02,0,1);
+   assert.equal(rain.mesh.visible,false);
+   rain.update(camera,'follow',.02,.36,1);
+   assert.ok(rain.mesh.visible);
+   const drizzle=geometry.instanceCount;
+   assert.ok(drizzle>0);
+   camera.position.z+=1.25;
+   rain.update(camera,'follow',.02,1,1,4,-2);
+   assert.deepEqual(material.uniforms.wind.value.toArray(),[4,-2]);
+   assert.equal(material.uniforms.cockpit.value,false);
+   assert.equal(velocity.value.z,50);
+   assert.ok(geometry.instanceCount>drizzle);
+   const full=geometry.instanceCount,time=seconds.value;
+   rain.update(camera,'follow',0,1,.8);
+   assert.equal(seconds.value,time);
+   assert.equal(geometry.instanceCount,Math.round(full*.8));
+   camera.position.z+=1.25;
+   rain.update(camera,'helmet',.02,1,1);
+   assert.equal(material.uniforms.cockpit.value,true);
+   assert.equal(velocity.value.lengthSq(),0);
+   rain.update(camera,'helmet',.02,0,1);
+   assert.equal(rain.mesh.visible,false);
+   camera.position.z+=1.25;
+   rain.update(camera,'helmet',.02,1,1);
+   assert.equal(velocity.value.lengthSq(),0);
+ }finally{geometry.dispose();material.dispose();}
 });
 
 test('camera exposure is frame-rate independent and stops on cuts, resets and pauses',()=>{
@@ -191,6 +438,14 @@ test('helmet drag smoothing is frame-rate independent and recenter/reset do not 
  b.reset();assert.deepEqual(b.update(0,0,0),{pitch:0,yaw:0});
 });
 const state=(patch:Partial<RearLightState>={}):RearLightState=>({time:0,running:true,consumption:true,pitLimited:false,speed:40,electricKw:60,energyRatio:.8,deploymentAllowed:true,flying:true,brake:0,throttle:.5,...patch});
+test('wet track keeps the warning lights active even while deploying in a flying lap',()=>{
+ const lamp=new RearLight();
+ assert.equal(lamp.update(state({wet:true})),1);
+ assert.equal(lamp.frontIntensity,1);
+ assert.equal(lamp.update(state({wet:true,time:.25})),0);
+ assert.equal(lamp.update(state({wet:true,time:.5})),1);
+ assert.equal(lamp.update(state({time:.55})),0);
+});
 test('rear warning priority, exact 2/4 Hz edges and immediate dark state',()=>{
  const lamp=new RearLight(),s=state({pitLimited:true,electricKw:-80,energyRatio:.02});
  assert.equal(lamp.update(s),1);assert.equal(lamp.mode,'pit');
@@ -230,10 +485,54 @@ test('energy warning uses accepted power; braking remains a separate visual trig
  lamp.update(state({time:.1,electricKw:gearbox.electricKw}));assert.equal(lamp.mode,'recovery');
 });
 test('first-entry and switched-camera resets produce the same car-relative pose',()=>{
- function fixture(previous:string){const inspector=Object.create(Inspector.prototype) as Inspector;const car=new T.Group();car.position.set(50,4,-12);car.rotation.y=.72;Object.assign(inspector,{car,camera:new T.PerspectiveCamera(76,1.6,.02,15000),displayScale:1.25,session:{cruise:{status:'idle'}},controls:{target:new T.Vector3(100,10,200),enableDamping:true,autoRotate:true,update(){}},mode:previous,rotate:true});inspector.camera.position.set(900,400,-100);inspector.resetCamera();return inspector;}
+ function fixture(previous:string){const inspector=Object.create(Inspector.prototype) as Inspector;const car=new T.Group();car.position.set(50,4,-12);car.rotation.y=.72;Object.assign(inspector,{car,camera:new T.PerspectiveCamera(76,1.6,.02,15000),displayScale:1.25,session:{cruise:{status:'idle'}},controls:{target:new T.Vector3(100,10,200),enableDamping:true,autoRotate:true,update(){}},mode:previous});inspector.camera.position.set(900,400,-100);inspector.resetCamera();return inspector;}
  const first=fixture('follow'),switched=fixture('trackside');
- assert.equal(defaultView,'hero');assert.equal(switched.mode,'follow');assert.equal(switched.heroFollow,true);assert.equal(switched.rotate,false);
- assert.deepEqual(first.camera.position,switched.camera.position);assert.deepEqual(first.controls.target,switched.controls.target);assert.equal(switched.camera.fov,42);assert.equal(switched.targetPos,undefined);
+ assert.equal(defaultView,'hero');assert.equal(switched.mode,'follow');assert.equal(switched.controls.autoRotate,false);
+ assert.deepEqual(first.camera.position,switched.camera.position);assert.deepEqual(first.controls.target,switched.controls.target);assert.equal(switched.camera.fov,42);
+});
+test('chase camera stays docked through cornering, elevation, resets and a user orbit',()=>{
+ const car=new T.Group(),camera=new T.PerspectiveCamera(42,1.9),target=new T.Vector3(),scale=1.25;
+ const mount=new ChaseMount(false);
+ const local=(v:T.Vector3)=>v.clone().sub(car.position).applyQuaternion(car.quaternion.clone().invert()).divideScalar(scale);
+ let eye=new T.Vector3(0,2.16,-7.25),aim=new T.Vector3(0,.73,1.55);
+ for(let i=0;i<120;i++){
+   if(i===40){
+     mount.orbit();
+     camera.position.x+=2;target.y+=.1;
+     eye=local(camera.position);aim=local(target);
+   }
+   mount.capture(car,camera,target,scale);
+   car.position.set(300*Math.sin(i),i*.5,400*Math.cos(i));
+   car.rotation.set(.09*Math.sin(i),i*.1,.03*Math.cos(i),'YXZ');
+   mount.sync(car,camera,target,scale,false,1/60);
+   assert.ok(local(camera.position).distanceTo(eye)<1e-9);
+   assert.ok(local(target).distanceTo(aim)<1e-9);
+ }
+ const grid=new ChaseMount(true);
+ grid.sync(car,camera,target,scale,true,0);
+ assert.ok(local(target).y>1.1);
+ grid.sync(car,camera,target,scale,false,2);
+ assert.ok(Math.abs(local(target).y-.73)<.001);
+});
+test('visor water responds to relative airflow, drains under cover and stops on pause',()=>{
+ const optics=new CameraOptics(),car=new T.Group();
+ try{
+   const state=optics as any;
+   const film=state.material.uniforms.film;
+   const frame=new RainFrame();
+   optics.weather(car,1,1,frame);
+   const parked=film.value;assert.ok(parked>0&&parked<.2);
+   frame.air.set(-72*Math.sin(.20),0,-72*Math.cos(.20));
+   optics.weather(car,1,1,frame);
+   assert.ok(film.value>.9);
+   assert.equal(state.weatherFrame,frame);
+   const wet=film.value;
+   optics.weather(car,1,0,frame,false);assert.equal(film.value,wet);
+   optics.weather(car,1,.5,frame,false);
+   assert.equal(state.incoming,0);assert.ok(film.value>0&&film.value<wet);
+   assert.equal(optics.motion.rain.value,1);
+   optics.weather(car,0,.1,frame);assert.equal(film.value,0);
+ }finally{optics.dispose();}
 });
 test('simulation clock pauses and resets; pit limiter excludes a flying lap beside the pits',()=>{
  const session=new CircuitSession(circuitData('cn-2004'),undefined,false),car=session.cruise;
@@ -457,6 +756,53 @@ function assertNoCrossings(points:Float32Array,id:string){
  }
 }
 
+test('exterior cameras keep depth precision while close inspection retains near details',()=>{
+ const follow=sceneNear('follow',9,2);
+ const step=(distance:number,near:number)=>distance*distance/(near*2**24);
+ assert.ok(step(200,follow)<.01);
+ assert.ok(sceneNear('trackside',40,4)>=follow);
+ assert.equal(sceneNear('follow',1,1),.02);
+ assert.equal(sceneNear('follow',8,-1),.02);
+ for(const mode of ['helmet','onboard'] as const){
+   assert.ok(sceneNear(mode,1,.8)<=.12 && sceneNear(mode,1,.8)>.05);
+ }
+});
+
+test('braking board print closes the open foam face before impact, when flat and after reset',()=>{
+ const track=new CircuitTrack(circuitData('be-1925'),false);
+ const original=globalThis.document;
+ const ctx={fillRect(){},fillText(){},beginPath(){},arc(){},stroke(){},strokeRect(){}};
+ Object.defineProperty(globalThis,'document',{configurable:true,value:{createElement:()=>({getContext:()=>ctx})}});
+ try{
+   const boards=boardLocations(track);
+   addTrackBoards(track);
+   const foam=track.signs.children.find(o=>o instanceof T.InstancedMesh) as T.InstancedMesh;
+   const normal=foam.geometry.getAttribute('normal');
+   assert.ok(foam.geometry.index!.array.every(i=>normal.getZ(i)<.5));
+   const matrix=new T.Matrix4(),z=new T.Vector3(0,0,1);
+   for(const [i,board] of boards.entries()){
+     const face=track.signs.children[i] as T.Mesh;
+     const check=()=>{
+       foam.getMatrixAt(2*i+1,matrix);
+       assert.ok(face.position.distanceTo(new T.Vector3(0,0,.5).applyMatrix4(matrix))<.001);
+       assert.ok(z.clone().applyQuaternion(face.quaternion).dot(z.clone().transformDirection(matrix))>.999);
+     };
+     check();
+     if(board.kind!=='brake')continue;
+     track.barriers.touches(board.base,new T.Quaternion());
+     if(z.clone().applyQuaternion(face.quaternion).y<.99)continue;
+     check();track.barriers.restoreMarkers();check();
+     assert.ok(z.clone().applyQuaternion(face.quaternion).dot(board.forward)<-.999);
+     return;
+   }
+   assert.fail('no accessible braking board folded');
+ }finally{
+   track.dispose();
+   if(original===undefined)Reflect.deleteProperty(globalThis,'document');
+   else Object.defineProperty(globalThis,'document',{configurable:true,value:original});
+ }
+});
+
 test('all circuits build finite scenery with clear roads, pit lanes and numbered garages',()=>{
  const ctx={fillRect(){},fillText(){},beginPath(){},moveTo(){},lineTo(){},fill(){}};
  const original=globalThis.document;
@@ -467,6 +813,60 @@ test('all circuits build finite scenery with clear roads, pit lanes and numbered
      try{
        const landscape=buildLandscape(landscapeRoute(track));
        const {wall,net,verge,terrain,foliage}=landscape;
+       const {grove,shelter}=landscape.woodland;
+       assert.ok(grove.positions.length>0 && grove.positions.every(Number.isFinite),id);
+       assert.equal(grove.positions.length,grove.colors.length);
+       assert.ok(shelter.some(v=>v>0),id);
+       for(const batch of [grove,foliage]){
+         const p=batch.positions,f=batch.footprint!;
+         assert.equal(p.length,f.length);
+         for(let j=0;j<p.length;j+=3){
+           const start=j-j%12;
+           if(f[j]!==f[start]||f[j+1]!==f[start+1]||f[j+2]!==f[start+2]||
+              !(Math.hypot(p[j]-f[j],p[j+2]-f[j+1])<=f[j+2]+.001))assert.fail(id+' incomplete tree footprint');
+         }
+       }
+       for(const s of track.layout.driving.cameraStations){
+         const eye=broadcastEye(track,s);
+         assert.ok(eye.toArray().every(Number.isFinite),id);
+         assert.equal(eye,broadcastEye(track,s+track.length));
+         assert.ok(eye.y>track.point(s).y+1,id);
+       }
+       const edge=edgePaint(track);
+       track.group.add(edge);
+       const path=new T.CatmullRomCurve3(track.layout.nodes.map(({s})=>track.point(s,1)),true);
+       bindTrackWear(track,edge,path);
+       const attr=track.road.geometry.getAttribute('trackLane');
+       for(const mesh of [track.road,track.curbs,edge]){
+         const lane=mesh.geometry.getAttribute('trackLane');
+         assert.ok(lane.array.every(Number.isFinite),id+' disconnected rubber');
+       }
+       assert.equal(attr.getW(0),0);
+       assert.ok(Number.isInteger(attr.getW(attr.count-1)),id+' groove seam');
+       assert.ok(attr.array.some((v,i)=>i%4===1&&v>.4),id+' no braking zone');
+       if(!track.layout.reference){
+         const offset=2*track.road.geometry.getAttribute('uv').getX(0)-attr.getX(0);
+         assert.ok(Math.abs(offset-1)<.03,id+' unregistered tyre path');
+       }
+       const gaps=verge.edgeDistances!;
+       assert.equal(gaps.length,verge.positions.length/3*2,id+' contact shade');
+       assert.ok(gaps.every(d=>Number.isFinite(d)&&d>=0),id+' invalid material distance');
+       assert.ok(gaps.some((d,i)=>i%2===0&&d<.01),id+' missing wall foot');
+       const kerbUV=track.curbs.geometry.getAttribute('uv');
+       assert.equal(kerbUV.count,track.curbs.geometry.getAttribute('position').count);
+       assert.ok(kerbUV.array.every(Number.isFinite));
+       for(const batch of [wall,net,verge]){
+         assert.equal(batch.uv.length,batch.positions.length/3*2,id+' texture mapping');
+         assert.ok(batch.uv.every(Number.isFinite)&&batch.normals?.every(Number.isFinite),id);
+         if(batch===net)continue;
+         const types=batch.finish!,ind=batch.indices;
+         assert.equal(types.length,batch.positions.length/3,id+' missing surface tag');
+         assert.ok(types.every(k=>k<=(batch===wall?wallFinish.cover:vergeFinish.apron)),id);
+         for(let i=0;i<ind.length;i+=3){
+           const finish=types[ind[i]];
+           if(finish!==types[ind[i+1]]||finish!==types[ind[i+2]])assert.fail(id+' mixed material triangle');
+         }
+       }
        assert.ok(!foliage.normals && foliage.indices.length/3<20000,id+' cutout budget');
        assert.ok(foliage.uv.every(u=>u>=0 && u<=1),id+' atlas coordinates');
        assertNoCrossings(net.positions,id);
@@ -515,6 +915,50 @@ test('all circuits build finite scenery with clear roads, pit lanes and numbered
        }
        const structures=circuitBuildings(track);
        track.group.add(structures);
+       const beam=structures.getObjectByName('Gantry beams') as T.Mesh;
+       const start=track.layout.grid.s+gantryLead;
+       const stations=track.layout.trackside.splitPaddock?[start]:[start,...track.layout.driving.splits];
+       const tunnel=track.layout.trackside.tunnel;
+       if(id==='mc-1929'){
+         assert.ok(tunnel);
+         // Cast at eye level between successive columns, in race direction.
+         const walls=structures.getObjectByName('Building shells') as T.Mesh;
+         for(let s=tunnel[0]+6;s<tunnel[1]-2;s+=12){
+           const {position,forward}=track.pose(s);
+           const left=new T.Vector3(forward.z,0,-forward.x).normalize();
+           position.y+=2;
+           const limit=(track.width(s,1)+track.width(s,-1))/2+4;
+           const hit=(sign:number)=>new T.Raycaster(position,left.clone().multiplyScalar(sign),0,limit).intersectObject(walls,false);
+           assert.ok(hit(-1).length,'missing landward tunnel wall at '+s);
+           assert.equal(hit(1).length,0,'closed harbour side at '+s);
+         }
+       }
+       for(const s of stations){
+         if(tunnel && s>=tunnel[0] && s<=tunnel[1])continue;
+         const {position,forward}=track.pose(s);
+         forward.setY(0).normalize();
+         position.y+=7;
+         const cast=new T.Raycaster(position.addScaledVector(forward,-4),forward,3,3.8);
+         const hit=cast.intersectObject(beam,false)[0];
+         assert.ok(hit?.uv && Math.abs(hit.uv.y-.5)<.01,id+' unprinted beam facing traffic at '+s);
+       }
+       // Both triangles of every span must face the same way, including
+       // the inner edge of an offset building on a tight turn.
+       for(const name of ['Building shells','Garage fronts','Grandstand seating']){
+         const part=structures.getObjectByName(name) as T.Mesh;
+         if(!part)continue;
+         const pos=part.geometry.getAttribute('position'),index=part.geometry.index!;
+         const n=new T.Vector3();
+         const normal=(i:number,target:T.Vector3)=>{
+           tri.a.fromBufferAttribute(pos,index.getX(i));
+           tri.b.fromBufferAttribute(pos,index.getX(i+1));
+           tri.c.fromBufferAttribute(pos,index.getX(i+2));
+           return tri.getNormal(target);
+         };
+         for(let i=0;i<index.count;i+=6){
+           if(!(normal(i,n).dot(normal(i+3,point))>0))assert.fail(id+' folded '+name+' at '+i);
+         }
+       }
        assert.ok(structures.getObjectByName('Garage fronts'),id);
        if(track.layout.trackside.stands.length)assert.ok(structures.getObjectByName('Grandstand seating'),id);
        assert.ok(landscape.shoulders.size>0 && landscape.barriers.length%8===0,id);
@@ -663,4 +1107,95 @@ test('Montreal close exit walls remain visible at the modelled offsets',()=>{
      assert.ok(hit&&Math.abs(hit.distance-1.8)<.15,'T'+turn+' exit wall '+hit?.distance);
    }
  }finally{geometry.dispose();mesh.material.dispose();track.dispose();}
+});
+
+test('visor transforms crosswind, cornering loads, yaw and head rotation into the instantaneous eye frame',()=>{
+ const frame=new RainFrame(),eye=new LensFrame(),camera=new T.PerspectiveCamera();
+ const rotation=new T.Quaternion();
+ const motion={vy:1,ay:9.81,acceleration:-4.905,yawRate:.5};
+ frame.update(rotation,60,motion,{windX:7,windZ:-2});
+ assert.deepEqual(frame.air.toArray(),[6,0,-62]);
+ assert.deepEqual(frame.apparent.toArray(),[-1,-1,.5]);
+ camera.rotation.y=Math.PI;
+ eye.update(frame,camera,true,1/60,true);
+ assert.ok(Math.abs(eye.air.x+6-.5*cameraRig.eye.position[2])<1e-7);
+ assert.ok(Math.abs(eye.air.z-62)<1e-7);
+ assert.equal(eye.spin.lengthSq(),0);
+ camera.rotation.y+=.04;
+ eye.update(frame,camera,true,.02,false);
+ assert.ok(Math.abs(eye.spin.y-2)<1e-6);
+ assert.ok(eye.air.x<-7);
+ eye.update(frame,camera,true,0,false);
+ assert.equal(eye.spin.lengthSq(),0);
+ rotation.setFromAxisAngle(new T.Vector3(0,1,0),Math.PI/2);
+ frame.update(rotation,60,motion,{windX:7,windZ:-2});
+ assert.ok(Math.abs(frame.air.z+53)<1e-7);
+ assert.ok(Math.abs(frame.air.x-1)<1e-7);
+});
+
+test('rain integrates changing wind and lands on sampled surfaces with bounded queries and no paused drift',()=>{
+ const rain=new Rain(1),camera=new T.PerspectiveCamera(),geo=rain.mesh.geometry;
+ const u=rain.mesh.material.uniforms;
+ let calls=0;
+ const surface={query:(p:T.Vector3)=>{calls++;return {height:p.z*.03};}} as TrackSurface;
+ try{
+   rain.update(camera,'helmet',.05,1,1,3,-4,surface);
+   assert.equal(calls,16);
+   const a=geo.getAttribute('impact');
+   assert.ok(a.getW(0)>u.seconds.value);
+   assert.ok(Math.abs(a.getY(0)-a.getZ(0)*.03-.003)<1e-6);
+   rain.update(camera,'helmet',.05,1,1,-3,4,surface);
+   assert.ok(u.drift.value.length()<1e-6);
+   rain.update(camera,'helmet',0,1,1,6,8,surface);
+   assert.equal(calls,32);
+   assert.ok(u.drift.value.length()<1e-6);
+   rain.update(camera,'helmet',.02,0,1,0,0,surface);
+   assert.equal(a.getW(0),0);
+ }finally{geo.dispose();rain.mesh.material.dispose();}
+});
+
+test('panel film drains under cover, pickup requires loaded rotating tyres and is local to each corner',()=>{
+ const body=new BodyWeather(),frame=new RainFrame(),dynamics=new LateralDynamics();
+ const q=new T.Quaternion(),u=body['u'];
+ const {loads,looseDrag}=dynamics.suspension;
+ frame.update(q,0,dynamics,conditions.rain);
+ body.update(2,frame,conditions.rain,dynamics,true,q);
+ const parked=u.skinWater.value;
+ assert.ok(parked>.4&&parked<1);
+ assert.equal(u.skinSoil.value,0);
+ body.update(0,frame,conditions.rain,dynamics,false,q);
+ assert.equal(u.skinWater.value,parked);
+ frame.update(q,64,dynamics,conditions.rain);
+ body.update(.6,frame,conditions.rain,dynamics,false,q);
+ assert.ok(u.skinWater.value>0&&u.skinWater.value<parked);
+ looseDrag.FL=looseDrag.FR=looseDrag.RR=.08;
+ loads.FL=loads.FR=loads.RL=1500;loads.RR=0;
+ dynamics.tyres.FL.omega=dynamics.tyres.RL.omega=dynamics.tyres.RR.omega=120;
+ body.update(.5,frame,conditions.rain,dynamics,true,q);
+ const soil=u.wheelSoil.value,deposit=soil.x;
+ assert.ok(deposit>.2&&soil.z>0&&soil.z<.01);
+ assert.equal(soil.y,0);assert.equal(soil.w,0);
+ looseDrag.FL=0;
+ body.update(1,frame,conditions.rain,dynamics,true,q);
+ assert.ok(soil.x<deposit&&soil.x>0);
+ body.reset();
+ assert.equal(soil.lengthSq()+u.skinWater.value,0);
+});
+
+test('changing circuit plans with the new wind and retains tyre and driving options',()=>{
+ const previous=new CircuitSession(circuitData('be-1925'),undefined,false);
+ let next:CircuitSession|undefined;
+ try{
+   const first=previous.cruise;
+   first.setCondition('windRain','wet');
+   first.energyEnabled=true;first.wearEnabled=true;
+   const weather={...conditions.windRain,windX:0,windZ:8};
+   next=new CircuitSession(circuitData('cn-2004'),previous,false,weather);
+   const car=next.cruise;
+   assert.equal(car.condition,'windRain');assert.equal(car.weather,weather);
+   assert.equal(car.tyreCompound,'wet');assert.ok(car.wearEnabled&&car.energyEnabled);
+   assert.equal(car.dynamics.tyres.FL.weather,weather);
+   assert.ok(Math.max(...car['headwind'])>7.5);
+   assert.equal(first.weather,conditions.windRain);
+ }finally{next?.dispose();previous.dispose();}
 });

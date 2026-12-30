@@ -1,20 +1,20 @@
+import {bindTrackWear} from './SpaSurface';
+import type {CircuitLight} from './SpaLight';
 import * as T from 'three';
 import type {CircuitTrack} from '../../tracks/CircuitTrack';
 import {landscapeRoute,type Landscape,type SceneryMaps,type SurfaceBatch} from './Landscape';
 import {circuitBuildings} from './CircuitBuildings';
+import {safetyMesh,SurfaceMaterial} from '../../tracks/SurfaceMaterial';
 
-function detail(kind: "grain"|"net"|"wall"="grain"){
- const net=kind==="net";
+function terrainGrain(){
  const size=128,data=new Uint8Array(size*size*4);
  let seed=120;
  for(let i=0;i<data.length;i+=4){
    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
    const x=(i/4)%size,y=Math.floor(i/4/size);
-   const wire=((x+y)%64<3 || (x-y+size)%64<3);
    const grain=Math.min(255,190+(seed>>>26)+10*Math.sin(x*Math.PI/16)*Math.cos(y*Math.PI/32)
      +7*Math.cos((x-y)*Math.PI/8));
-   const joint=kind==='wall'?(x===0?80:x===1?24:y<6?40:0):0;
-   data.fill(net?255:grain-joint,i,i+3);data[i+3]=net?(wire?232:0):255;
+   data.fill(grain,i,i+3);data[i+3]=255;
  }
  const map=new T.DataTexture(data,size,size);
  map.wrapS=map.wrapT=T.RepeatWrapping;map.generateMipmaps=true;
@@ -23,7 +23,7 @@ function detail(kind: "grain"|"net"|"wall"="grain"){
 }
 
 // Use the same edge samples as the rendered asphalt. Leave both pit merges open.
-function edgePaint(track:CircuitTrack){
+export function edgePaint(track:CircuitTrack){
  const road=track.road.geometry.getAttribute('position'),uv=track.road.geometry.getAttribute('uv');
  const pos:number[]=[],idx:number[]=[];
  const a=new T.Vector3(),b=new T.Vector3();
@@ -48,7 +48,8 @@ function edgePaint(track:CircuitTrack){
    }
  }
  const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setIndex(idx);
- return new T.Mesh(g,new T.MeshBasicMaterial({color:0xeae7da,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,side:T.DoubleSide}));
+ g.computeVertexNormals();
+ return new T.Mesh(g,new SurfaceMaterial('paint',{color:0xeae7da,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1,side:T.DoubleSide}));
 }
 
 // Only the pixel buffers are shared across venues. The GPU textures still
@@ -63,13 +64,13 @@ function sceneryMaps(){
 }
 
 export class Scenery{
- static load(track:CircuitTrack){
-   return new Scenery(track);
+ static load(track:CircuitTrack,light:CircuitLight,path:T.CatmullRomCurve3){
+   return new Scenery(track,light,path);
  }
  private group=new T.Group();
  private worker:Worker;
  private disposed=false;
- private constructor(track:CircuitTrack){
+ private constructor(track:CircuitTrack,private light:CircuitLight,path:T.CatmullRomCurve3){
    this.group.name=track.layout.shortName+' surroundings';
    track.group.add(this.group);
    const maps=sceneryMaps();
@@ -78,40 +79,43 @@ export class Scenery{
      this.worker.terminate();
      track.barriers.install(data.barriers);
      track.surface.installShoulders(data.verge,data.shoulders);
-     maps.then(result=>{if(!this.disposed)this.install(data,track,result);});
+     maps.then(result=>{if(!this.disposed)this.install(data,result);});
    };
    this.worker.postMessage(landscapeRoute(track));
-   this.group.add(circuitBuildings(track),edgePaint(track));
+   const edge=edgePaint(track);
+   this.group.add(circuitBuildings(track),edge);
+   bindTrackWear(track,edge,path);
+   // The connected groove replaces the tiled rubber overlay.
+   (track.road.material as T.MeshStandardMaterial).map=null;
  }
- private install(data:Landscape,track:CircuitTrack,maps?:SceneryMaps){
-   const grain=detail();
+ private install(data:Landscape,maps?:SceneryMaps){
+   const grain=terrainGrain();
    let foliage:T.DataTexture|undefined;
    if(maps){
-     const tile=maps.pavement;
-     const asphalt=new T.DataTexture(tile.pixels,tile.width,tile.height);
-     asphalt.wrapS=asphalt.wrapT=T.RepeatWrapping;
-     asphalt.repeat.set(1/8,2*Math.round(track.length/24)/track.length);
-     asphalt.offset.x=.5;asphalt.generateMipmaps=true;
-     asphalt.anisotropy=4;asphalt.minFilter=T.LinearMipmapLinearFilter;asphalt.magFilter=T.LinearFilter;
-     asphalt.needsUpdate=true;
-     (track.road.material as T.MeshStandardMaterial).map=asphalt;
      const {pixels,width,height}=maps.atlas;
      foliage=new T.DataTexture(pixels,width,height);
      foliage.colorSpace=T.SRGBColorSpace;
      foliage.magFilter=T.LinearFilter;foliage.minFilter=T.LinearMipmapLinearFilter;
      foliage.generateMipmaps=true;foliage.needsUpdate=true;
    }
-   const surface=(batch:SurfaceBatch,kind:string)=>{
+   const surface=(batch:SurfaceBatch,kind:string,atlas?:T.Texture)=>{
      const geometry=new T.BufferGeometry();
      geometry.setAttribute('position',new T.BufferAttribute(batch.positions,3));
      geometry.setAttribute('color',new T.BufferAttribute(batch.colors,3,true));
      geometry.setAttribute('uv',new T.BufferAttribute(batch.uv,2));
      geometry.setIndex(new T.BufferAttribute(batch.indices,1));
-     const net=kind==='net';
-     const material=kind==='foliage'?
-       new T.MeshBasicMaterial({vertexColors:true,map:foliage,alphaTest:.43,side:T.DoubleSide}):net?new T.MeshBasicMaterial({vertexColors:true,map:detail('net'),transparent:true,depthWrite:false,side:T.DoubleSide}):
-       new T.MeshLambertMaterial({vertexColors:true,map:kind==='wall'?detail('wall'):grain,side:T.DoubleSide});
+     if(batch.edgeDistances)geometry.setAttribute('edgeDistances',new T.BufferAttribute(batch.edgeDistances,2));
+     if(batch.footprint)geometry.setAttribute('footprint',new T.BufferAttribute(batch.footprint,3));
+     if(batch.finish)geometry.setAttribute('finishId',new T.BufferAttribute(batch.finish,1));
+     const material=atlas?new T.MeshBasicMaterial({vertexColors:true,map:atlas,alphaTest:.44,side:T.DoubleSide}):
+       kind==='foliage'?
+       new T.MeshBasicMaterial({vertexColors:true,map:foliage,alphaTest:.43,side:T.DoubleSide}):
+       kind==='net'?safetyMesh():
+       kind==='wall'||kind==='verge'?new SurfaceMaterial(kind,{vertexColors:true,side:T.DoubleSide}):
+       new T.MeshLambertMaterial({vertexColors:true,map:grain,side:T.DoubleSide});
+     if(kind==='net')material.vertexColors=true;
      if(batch.normals)geometry.setAttribute('normal',new T.BufferAttribute(batch.normals,3));
+
      material.forceSinglePass=true;
      const mesh=new T.Mesh(geometry,material);
      mesh.name=kind;mesh.receiveShadow=kind==='verge';
@@ -119,6 +123,15 @@ export class Scenery{
    };
    surface(data.terrain,'terrain');surface(data.verge,'verge');surface(data.wall,'wall');surface(data.net,'net');
    if(foliage)surface(data.foliage,'foliage');
+   this.light.install(data.woodland);
+   if(maps&&data.woodland.grove.indices.length){
+     const {pixels,width,height}=maps.crowns;
+     const atlas=new T.DataTexture(pixels,width,height);
+     atlas.colorSpace=T.SRGBColorSpace;
+     atlas.generateMipmaps=true;atlas.minFilter=T.LinearMipmapLinearFilter;atlas.magFilter=T.LinearFilter;
+     atlas.needsUpdate=true;
+     surface(data.woodland.grove,'Near woodland',atlas);
+   }
  }
  update(visible:boolean){this.group.visible=visible;}
  dispose(){

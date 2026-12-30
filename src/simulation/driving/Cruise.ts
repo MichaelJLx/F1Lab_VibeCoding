@@ -1,3 +1,4 @@
+import {conditions,waterDrag,type Weather,type Condition} from '../vehicle/Conditions';
 import {circuitDensity} from '../vehicle/Atmosphere';
 import {rollingCoefficient,tyreCompounds,type TyreCompound} from '../vehicle/TyreCompound';
 import {fastestKerbTrial,groupCost,kerbPath,kerbPlannerEnabled,kerbTrials,recoveryLine,rememberKerbGroup} from './KerbLine';
@@ -8,10 +9,10 @@ import {DriverMemory,type SlideMark} from './DriverMemory';
 import {energyWindow,Gearbox,plannedForce} from '../vehicle/Gearbox';
 import * as T from 'three';
 import {CircuitTrack} from '../../tracks/CircuitTrack';
-import {aeroForces,tyreCapacity,wheelX,corners,suspensionParameters,type Corner} from '../vehicle/Suspension';
+import {tyreCapacity,wheelX,corners,suspensionParameters,type Corner} from '../vehicle/Suspension';
 import {LateralDynamics,lateralParameters} from '../vehicle/LateralDynamics';
 import {RacingLine} from './RacingLine';
-export type PlanRequest={circuitId:string,displayLine?:boolean,anchors?:GroupMemory[],lap:number,count:number,weights:number[],slides:SlideMark[],energyEnabled:boolean,wearEnabled:boolean,compound:TyreCompound,wear:number[],temperatures:number[],pressures?:number[],brakeHeat?:number[],energy:number,entrySpeeds:number[],pickup:number[],caution:number[],observations:[number,number][][]};
+export type PlanRequest={circuitId:string,condition?:Condition,weather?:Weather,cores?:number[],displayLine?:boolean,anchors?:GroupMemory[],lap:number,count:number,weights:number[],slides:SlideMark[],energyEnabled:boolean,wearEnabled:boolean,compound:TyreCompound,wear:number[],temperatures:number[],pressures?:number[],brakeHeat?:number[],energy:number,entrySpeeds:number[],pickup:number[],caution:number[],observations:[number,number][][]};
 export type LapPlan=ReturnType<Cruise['planLap']>;
 export type CruiseStatus='idle'|'running'|'paused'|'complete';
 type DriverTrace={entry:number,minimum:number,brakeRelease:number,turnIn:number,pickup:number,full:number};
@@ -25,7 +26,7 @@ function sectorColor(ms:number,personal:number,session:number){
  if(ms<personal)return 'green' as const;
  return 'yellow' as const;
 }
-export type CruiseSnapshot={pitStation?:number,invalidLap?:boolean,recovering?:boolean,attempt?:number,validLaps?:number,flowRatio?:number,liveDelta?:number,report?:CornerReport,power?:{electric:number,wheels:number,energy:number},platform?:{wing:number,frontGap:number,rearGap:number},aero?:{front:number,rear:number,drag:number},compound?:TyreCompound,tyres?:Record<string,{temperature:number,pressure:number,contact:number,wear:number,degradation:number,locked:boolean}>,station?:number,gear?:number,rpm?:number,throttle?:number,brake?:number,finishHold?:boolean,phase?:"out"|"timed"|"in",status:CruiseStatus,speed:number,progress:number,elapsed:number,distance:number,steer?:number,lateralG?:number,slip?:number,roll?:number,pitch?:number,heave?:number,lap?:number,lastLap?:number,bestLap?:number,timingRows?:LapTiming[],splits?:number[],aeroZone?:number,loads?:Record<string,number>};
+export type CruiseSnapshot={pitStation?:number,invalidLap?:boolean,recovering?:boolean,attempt?:number,validLaps?:number,flowRatio?:number,liveDelta?:number,report?:CornerReport,power?:{electric:number,wheels:number,energy:number},platform?:{airSpeed?:number,beta?:number,wing:number,frontGap:number,rearGap:number},aero?:{front:number,rear:number,drag:number},compound?:TyreCompound,tyres?:Record<string,{temperature:number,core?:number,pressure:number,contact:number,wear:number,degradation:number,locked:boolean}>,station?:number,gear?:number,rpm?:number,throttle?:number,brake?:number,finishHold?:boolean,phase?:"out"|"timed"|"in",status:CruiseStatus,speed:number,progress:number,elapsed:number,distance:number,steer?:number,lateralG?:number,slip?:number,roll?:number,pitch?:number,heave?:number,lap?:number,lastLap?:number,bestLap?:number,timingRows?:LapTiming[],splits?:number[],aeroZone?:number,loads?:Record<string,number>};
 // Split linked corners halfway between their mapped apexes. Each window includes entry and exit.
 // Blend neighbouring strategies across the inter-corner boundary, including the
 // final fast-line mix. A discrete weight here creates an artificial chicane.
@@ -45,10 +46,6 @@ function lineWeightAt(station:number,weights:number[],turns:number[],ends:number
 }
 type TrialResult={pickup:number,apexGain:number,entry:number,apex:number,exitOffset:number,cut:number,late:number,time:number,exit:number,brake:number,kerb:boolean,valid:boolean};
 const topSpeed=110; // m/s, search bound only. The forward pass solves the power limit.
-function driveAcceleration(v:number,opening:number,deployment=true,density=1.225,grade=0){
- const aero=aeroForces(v,opening,0,0,density),mass=lateralParameters.mass;
- return Math.min(14,(plannedForce(v,deployment)-aero.drag-rollingCoefficient(v)*(mass*9.81+aero.downforce))/mass-grade);
-}
 /** Route-constrained automatic tour. Speed/steering/suspension respond continuously; not free driving. */
 export class Cruise {
  private get turns(){return this.track?.profile.turns??[];}
@@ -120,6 +117,7 @@ export class Cruise {
  contactCenters:Partial<Record<Corner,T.Vector3>>=Object.fromEntries(
    corners.map(k=>[k,new T.Vector3(wheelX(k),0,k[0]==='F'?1.693:-1.693)]));
  private contactHub=new T.Vector3();
+ private windRotation=new T.Quaternion();
  private contactAxle=new T.Vector3();
  private contactPoint=new T.Vector3();
  private contactDefault=new T.Vector3();
@@ -148,6 +146,24 @@ export class Cruise {
  private cut=this.blank();
  private apexGain=this.blank();
  private late=this.blank();
+ private sessionCondition:Condition='dry';
+ get condition(){return this.sessionCondition;}
+ private environment:Weather=conditions.dry;
+ get weather(){return this.environment;}
+ private applyCondition(value:Condition,weather:Weather=conditions[value]){
+   this.environment=weather;
+   this.sessionCondition=value;
+   for(const k of corners)this.dynamics.tyres[k].weather=this.weather;
+ }
+ setCondition(value:Condition,compound=this.tyreCompound,weather=value===this.condition?this.weather:conditions[value]){
+   if(value===this.sessionCondition&&compound===this.tyreCompound&&weather===this.weather)return;
+   this.applyCondition(value,weather);
+   // Mid-session weather changes also update the paused HUD immediately.
+   // Preserve wing travel so the actuator can close smoothly on resuming.
+   if(this.weather.water>0){this.aeroZone=0;this.previousZone=0;}
+   if(compound!==this.tyreCompound)this.tyreCompound=compound;
+   else {this.selectDriver();this.invalidatePlan();}
+ }
  private energyOption=false;
  get energyEnabled(){return this.energyOption;}
  set energyEnabled(value:boolean){if(value===this.energyOption)return;this.energyOption=value;
@@ -197,7 +213,7 @@ export class Cruise {
  private driverForTyres(){
    // Preserve the original key for the default setup. Keep the live
    // timing table shared, but isolate grip and power limits at every venue.
-   const key=this.track.layout.driving.memoryKey;
+   const key=this.track.layout.driving.memoryKey+(this.condition==='dry'?'':'.'+this.condition);
    const tyres=this.wearEnabled || this.tyreCompound!=='soft'
      ? key+'.'+this.tyreCompound+(this.wearEnabled?'.wear':'.peak') : key;
    const profile=this.energyEnabled?tyres+'.ers':tyres;
@@ -427,9 +443,9 @@ export class Cruise {
      // its predicted finish speed forward to the first comparison gate.
      const end=this.speedPlan[this.speedPlan.length-1];
      const run=this.groups[0].start-this.track.layout.grid.s;
-     entrySpeeds[0]=Math.sqrt(end*end+2*driveAcceleration(end,0,true,this.densityCurve[0],this.gradeCurve[0])*run);
+     entrySpeeds[0]=Math.sqrt(Math.max(0,end*end+2*this.driveAcceleration(end,0,0,true)*run));
    }
-   const request:PlanRequest={circuitId:this.track.id,displayLine:this.line.mesh.visible,anchors,lap,count:this.count,weights:[...this.weights],slides:this.memory.slides,energyEnabled:this.energyEnabled,wearEnabled:this.wearEnabled,compound:this.tyreCompound,wear:corners.map(k=>this.dynamics.tyres[k].degradation),temperatures:corners.map(k=>this.dynamics.tyres[k].temperature),pressures:corners.map(k=>this.dynamics.tyres[k].pressure),brakeHeat:corners.map(k=>this.dynamics.tyres[k].brakeHeat),energy:this.gearbox.energy,entrySpeeds,pickup:this.pickup,caution:this.memory.corners.map(r=>r.caution),observations};
+   const request:PlanRequest={circuitId:this.track.id,condition:this.condition,weather:this.weather,cores:corners.map(k=>this.dynamics.tyres[k].coreTemperature),displayLine:this.line.mesh.visible,anchors,lap,count:this.count,weights:[...this.weights],slides:this.memory.slides,energyEnabled:this.energyEnabled,wearEnabled:this.wearEnabled,compound:this.tyreCompound,wear:corners.map(k=>this.dynamics.tyres[k].degradation),temperatures:corners.map(k=>this.dynamics.tyres[k].temperature),pressures:corners.map(k=>this.dynamics.tyres[k].pressure),brakeHeat:corners.map(k=>this.dynamics.tyres[k].brakeHeat),energy:this.gearbox.energy,entrySpeeds,pickup:this.pickup,caution:this.memory.corners.map(r=>r.caution),observations};
    if(this.planWorker){
      const generation=this.generation;
      this.planWorker.onmessage=({data})=>{
@@ -443,6 +459,7 @@ export class Cruise {
    }
  }
  planLap(request:PlanRequest){
+   this.applyCondition(request.condition??'dry',request.weather);
    if(request.anchors)this.memory.groups=request.anchors;
    this.invalidLap=false;this.rejoin=undefined;this.recoveredToMain=false;this.recoveryHold=0;this.count=request.count;this.lap=request.lap;this.weights=request.weights;this.memory.slides=request.slides.map(mark=>({...mark}));
    this.observations=request.observations.map(entries=>new Map(entries));
@@ -451,7 +468,7 @@ export class Cruise {
    corners.forEach((k,i)=>{
      const tyre=this.dynamics.tyres[k];
      tyre.compound=request.compound;
-     tyre.restore(request.temperatures[i],request.wear[i],request.pressures?.[i],request.brakeHeat?.[i]);
+     tyre.restore(request.temperatures[i],request.wear[i],request.pressures?.[i],request.brakeHeat?.[i],request.cores?.[i]);
    });
    this.entry=this.blank();this.apex=this.blank();this.exitOffset=this.blank();
    this.cut=this.blank();this.late=this.blank();
@@ -464,7 +481,7 @@ export class Cruise {
    this.buildSpeedPlan();
    const display=request.displayLine?this.line.prepare(distance=>this.point(distance)):undefined;
    return {display,grips:corners.map(k=>this.dynamics.tyres[k].grip),caution:request.caution,lap:this.lap,entry:this.entry,apex:this.apex,exitOffset:this.exitOffset,cut:this.cut,late:this.late,comparisons:this.comparisons,weights:this.weights,points:this.racePath.points.map(p=>p.toArray()),
-     apexGain:this.apexGain,pickup:this.pickup,speed:this.speedPlan,vertical:this.verticalCurve,density:this.densityCurve,grade:this.gradeCurve,lateral:this.lateralCurve,braking:this.brakingLimit,lengths:this.pathLengths};
+     apexGain:this.apexGain,pickup:this.pickup,speed:this.speedPlan,vertical:this.verticalCurve,density:this.densityCurve,headwind:this.headwind,crosswind:this.crosswind,grade:this.gradeCurve,lateral:this.lateralCurve,braking:this.brakingLimit,lengths:this.pathLengths};
  }
  private adoptNextLap(){
    const pending=this.pendingPlan;this.pendingPlan=undefined;
@@ -478,7 +495,7 @@ export class Cruise {
    const {plan,path}=pending;
    this.apexGain=plan.apexGain;this.pickup=plan.pickup;this.entry=plan.entry;this.apex=plan.apex;this.exitOffset=plan.exitOffset;this.comparisons=plan.comparisons;this.cut=plan.cut;this.late=plan.late;this.weights=plan.weights;this.racePath=path;
    this.speedPlan=plan.speed;this.brakingLimit=plan.braking;this.pathLengths=plan.lengths;
-   this.verticalCurve=plan.vertical;this.densityCurve=plan.density;this.gradeCurve=plan.grade;this.lateralCurve=plan.lateral;
+   this.verticalCurve=plan.vertical;this.densityCurve=plan.density;this.headwind=plan.headwind;this.crosswind=plan.crosswind;this.gradeCurve=plan.grade;this.lateralCurve=plan.lateral;
    // A failed late corner can invalidate a selected trajectory. Normal lap
    // changes only install the worker result, including its draped line.
    const key=this.pathKey(this.weights),late=this.late.slice(),gain=this.apexGain.slice();
@@ -511,7 +528,7 @@ export class Cruise {
  }
  private compareCorners(entries:number[]){
    const probe=new Cruise(this.track,new RacingLine(this.track,false));
-   probe.lap=this.lap;probe.count=this.count;probe.trial=true;
+   probe.applyCondition(this.condition,this.weather);probe.lap=this.lap;probe.count=this.count;probe.trial=true;
    probe.pickup=[...this.pickup];probe.memory.corners=this.memory.corners;probe.memory.groups=this.memory.groups;
    probe.weights=[...this.weights];probe.memory.slides=this.memory.slides;
    this.comparisons=this.groups.map(()=>[]);
@@ -520,7 +537,7 @@ export class Cruise {
    const resetTyres=()=>{
      for(const k of corners){
        const source=this.dynamics.tyres[k],t=probe.dynamics.tyres[k];
-       t.compound=source.compound;t.restore(source.temperature,source.degradation,source.pressure,source.brakeHeat);
+       t.compound=source.compound;t.restore(source.temperature,source.degradation,source.pressure,source.brakeHeat,source.coreTemperature);
        t.omega=probe.speed/t.radius;
      }
    };
@@ -548,9 +565,10 @@ export class Cruise {
        if(candidates && !candidates[i][trial])return;
        probe.trialIncident=probe.trialKerb=false;probe.incident=undefined;
        probe.distance=start-this.track.layout.grid.s;
-       probe.speed=entries[i] || (this.kerbDriver?this.plannedSpeedAt(start):this.referenceSpeed(start));
+       probe.speed=entries[i] || (this.kerbDriver||this.weather.water>0?this.plannedSpeedAt(start):this.referenceSpeed(start));
        probe.gearbox=new Gearbox();probe.dynamics.reset();
        probe.gearbox.energy=this.gearbox.energy;
+       probe.gearbox.throttle=1;
        resetTyres();
        for(let j=0;j<10;j++)probe.gearbox.update(.1,probe.speed);
        probe.status='running';probe.accumulator=probe.elapsed=probe.brakeForce=probe.accelerationCommand=0;
@@ -661,6 +679,8 @@ export class Cruise {
  aeroZone=0;wingTravel=0;private previousZone=-1;
  verticalCurve:number[]=[];
  private densityCurve:number[]=[];
+ private headwind:number[]=[];
+ private crosswind:number[]=[];
  private gradeCurve:number[]=[];
  racePath:T.CatmullRomCurve3;
  accelerationCommand=0;
@@ -669,7 +689,15 @@ export class Cruise {
  private brakingLimit:number[]=[];
  private lateralCurve:number[]=[];
  pathLengths:number[]=[];speedPlan:number[]=[];planStep=5;
- constructor(public track:CircuitTrack,public line:RacingLine){
+ constructor(public track:CircuitTrack,public line:RacingLine,setup?:Partial<Pick<Cruise,'condition'|'weather'|'tyreCompound'|'energyEnabled'|'wearEnabled'>>){
+   // Apply the session inputs before the first speed plan. Changing them
+   // via live setters here would rebuild the entire lap once per setting.
+   if(setup){
+     this.applyCondition(setup.condition??'dry',setup.weather);
+     this.energyOption=setup.energyEnabled??false;
+     this.dynamics.wearEnabled=setup.wearEnabled??false;
+     if(setup.tyreCompound)for(const k of corners)this.dynamics.tyres[k].compound=setup.tyreCompound;
+   }
    this.kerbDriver=kerbPlannerEnabled(this.track);
    this.ends=this.turns.map((s,i)=>(s+(this.turns[i+1]??Infinity))/2);
    this.memory=this.driverForTyres();
@@ -679,9 +707,19 @@ export class Cruise {
    this.racePath=new T.CatmullRomCurve3(track.layout.nodes.map((n,i)=>track.point(n.s,track.layout.reference?.raceOffsets[i]??0)),true);
    this.setPath(this.weights);this.buildSpeedPlan();this.showPlan();
  }
+ // First estimate of acceleration for the load transfer calculation.
+ private driveAcceleration(v:number,opening:number,i:number,deployment:boolean){
+   const axial=v+this.headwind[i],across=this.crosswind[i],mass=lateralParameters.mass;
+   const aero=platformForces(Math.hypot(axial,across),opening,nominalGap.front,nominalGap.rear,Math.atan2(across,axial),this.densityCurve[i]);
+   const losses=rollingCoefficient(v)*tyreCompounds[this.tyreCompound].rolling/tyreCompounds.soft.rolling+waterDrag(this.weather.water,v);
+   return Math.min(14,(plannedForce(v,deployment,this.assistLimit)-aero.drag-losses*(mass*9.81+aero.downforce))/mass-this.gradeCurve[i]);
+ }
  buildSpeedPlan(reuseGeometry=false){const n=Math.ceil(this.track.length/5);this.planStep=this.track.length/n;
  const speeds=this.speedPlan,curvatures=this.lateralCurve;
  const {FL,FR,RL,RR}=this.dynamics.tyres;
+ const weather=this.weather,water=weather.water;
+ const assistLimit=this.assistLimit;
+ const rolling=tyreCompounds[this.tyreCompound].rolling/tyreCompounds.soft.rolling;
  const frontGrip=lateralParameters.grip*Math.min(FL.grip,FR.grip);
  const rearGrip=lateralParameters.grip*Math.min(RL.grip,RR.grip);
  // Leave some of the rear force budget for rotation when the driven
@@ -701,19 +739,23 @@ export class Cruise {
    const vertical=this.verticalCurve[i],density=this.densityCurve[i];
    const normal=mass*(9.81+T.MathUtils.clamp(v*v*vertical,-7,10));
    const transfer=mass*ax*suspensionParameters.cgHeight/wheelbase;
-   const baseline=aeroForces(v,opening,0,0,density);
+   const axial=v+this.headwind[i],across=this.crosswind[i];
+   const air=across?Math.hypot(axial,across):Math.abs(axial),beta=across||axial<0?Math.atan2(across,axial):0;
+   const baseline=platformForces(air,opening,nominalGap.front,nominalGap.rear,beta,density);
    const deflection=(force:number,spring:number)=>T.MathUtils.clamp(force/(2*spring),-suspensionParameters.travel,suspensionParameters.travel);
-   const aero=platformForces(v,opening,
+   const aero=platformForces(air,opening,
      nominalGap.front-deflection(baseline.frontDownforce-transfer+(normal-mass*9.81)*frontShare,suspensionParameters.frontSpring),
-     nominalGap.rear-deflection(baseline.rearDownforce+transfer+(normal-mass*9.81)*(1-frontShare),suspensionParameters.rearSpring),0,density);
+     nominalGap.rear-deflection(baseline.rearDownforce+transfer+(normal-mass*9.81)*(1-frontShare),suspensionParameters.rearSpring),beta,density);
    const midSpeed=T.MathUtils.smoothstep(v,29,45)*(1-T.MathUtils.smoothstep(v,58,75));
-   const margin=this.timed?.84+.065*T.MathUtils.smoothstep(v,22,60)+.020*midSpeed:.84;
+   const margin=(this.timed?.84+.065*T.MathUtils.smoothstep(v,22,60)+.020*midSpeed:.84)*(water? .94:1);
+   const frontFilm=water?Math.min(FL.waterGrip(v),FR.waterGrip(v)):1;
+   const rearFilm=water?Math.min(RL.waterGrip(v),RR.waterGrip(v)):1;
    const axle=(share:number,load:number,grip:number)=>2*tyreCapacity(load/2,mass*9.81*share/2,grip)*margin/mass;
-   const front=axle(frontShare,normal*frontShare-transfer+aero.frontDownforce,frontGrip);
-   const rear=axle(1-frontShare,normal*(1-frontShare)+transfer+aero.rearDownforce,rearGrip);
+   const front=axle(frontShare,normal*frontShare-transfer+aero.frontDownforce,frontGrip*frontFilm);
+   const rear=axle(1-frontShare,normal*(1-frontShare)+transfer+aero.rearDownforce,rearGrip*rearFilm);
    let lateral=Math.min(front/frontShare,rear/(1-frontShare));
    if(!this.timed)lateral=Math.min(lateral,16+.0047*v*v+normal/mass-9.81);
-   return {front,rear,lateral,drag:aero.drag+rollingCoefficient(v)*(normal+aero.downforce)+mass*this.gradeCurve[i]};
+   return {front,rear,lateral,drag:aero.drag+(rollingCoefficient(v)*rolling+waterDrag(water,v))*(normal+aero.downforce)+mass*this.gradeCurve[i]};
  };
  const remaining=(capacity:number,lateral:number)=>Math.sqrt(Math.max(0,capacity**2-lateral**2));
  let travel=this.routeAeroZone(this.track.layout.grid.s-1)?1:0;
@@ -724,7 +766,10 @@ export class Cruise {
    if(!reuseGeometry){
      const a=this.point(d-20),b=this.point(d),c=this.point(d+20);
      const ab=b.clone().sub(a),bc=c.clone().sub(b);
-     this.densityCurve[i]=circuitDensity(this.track.id,b.y);
+     this.densityCurve[i]=circuitDensity(this.track.id,b.y,weather.air);
+     const dx=c.x-a.x,dz=c.z-a.z,norm=Math.max(.01,Math.hypot(dx,dz));
+     this.headwind[i]=-(weather.windX*dx+weather.windZ*dz)/norm;
+     this.crosswind[i]=(weather.windZ*dx-weather.windX*dz)/norm;
      this.gradeCurve[i]=9.81*(c.y-a.y)/Math.max(1,ab.length()+bc.length());
      this.verticalCurve[i]=(bc.y/Math.max(.1,bc.length())-ab.y/Math.max(.1,ab.length()))/Math.max(1,(ab.length()+bc.length())/2);
      this.pathLengths[i]=b.distanceTo(this.point(d+this.planStep));
@@ -803,9 +848,9 @@ export class Cruise {
    if(pass===0)this.brakingLimit=speeds.slice();
    if(fromRest)speeds[0]=0;
    for(let i=0;i<n;i++){
-     const v=speeds[i],capacity=envelope(v,openings[i],i,driveAcceleration(v,openings[i],this.flying,this.densityCurve[i],this.gradeCurve[i]));
+     const v=speeds[i],capacity=envelope(v,openings[i],i,this.driveAcceleration(v,openings[i],i,this.flying));
      const traction=remaining(capacity.rear,curvatures[i]*v*v*(1-frontShare));
-     speeds[i+1]=Math.min(speeds[i+1],Math.sqrt(Math.max(0,v*v+2*(Math.min(traction,plannedForce(v,this.flying)/mass)-capacity.drag/mass)*this.pathLengths[i])));
+     speeds[i+1]=Math.min(speeds[i+1],Math.sqrt(Math.max(0,v*v+2*(Math.min(traction,plannedForce(v,this.flying,assistLimit)/mass)-capacity.drag/mass)*this.pathLengths[i])));
    }
    if(!this.lastLap && !fromRest)speeds[0]=Math.min(speeds[0],speeds[n]);
  }
@@ -831,7 +876,10 @@ export class Cruise {
  }
  plannedSpeed(){const t=this.distance/this.planStep,i=Math.min(this.speedPlan.length-2,Math.floor(t));return T.MathUtils.lerp(this.speedPlan[i],this.speedPlan[i+1],t-i);}
 
+ // Conservative low-grip strategy, not an event-specific FIA deployment map.
+ private get assistLimit(){return this.weather.water>0?(this.weather.water>=conditions.rain.water?.50:.70):1;}
  private routeAeroZone(station:number){
+   if(this.weather.water>0)return 0;
    const zone=this.track.aeroZone(station);
    if(!zone)return 0;
    // At Spa the start/finish SLM zone begins on the run out of Bus Stop.
@@ -907,7 +955,11 @@ export class Cruise {
  sampleContacts(h:number,pose=this.pose()){
    const {position,quaternion}=pose;
    const suspension=this.dynamics.suspension;
-   suspension.density=circuitDensity(this.track.id,position.y);
+   const weather=this.weather;
+   suspension.density=circuitDensity(this.track.id,position.y,weather.air);
+   // Rotate fixed world wind into vehicle coordinates, including yaw error.
+   const localWind=this.contactAxle.set(weather.windX,0,weather.windZ).applyQuaternion(this.windRotation.copy(quaternion).invert());
+   suspension.headwind=-localWind.z;suspension.crosswind=-localWind.x;
    const {plank,heave,pitch,roll}=suspension;
    plank.sample(this.track,pose,heave,pitch,roll,this.speed,this.dynamics.vy,this.dynamics.yawRate);
    const points=plank.patches,last=points.length-1;
@@ -928,7 +980,7 @@ export class Cruise {
      const rise=this.track.curbRise(this.track.wrap(this.s+local.z),hub,axle);
      const ground=this.track.surface.contact(hub);
      if(this.trial && this.kerbDriver && rise>0)this.trialKerb=true;
-     suspension.surfaceGrip[key]=(ground?.grip??0)*(1-.14*Math.min(1,rise/.035));
+     suspension.surfaceGrip[key]=(ground?.grip??0)*(1-(weather.water>0?.32:.14)*Math.min(1,rise/.035));
      // Gravel and sand absorb work in the bed. A paved apron has no such loss.
      suspension.looseDrag[key]=ground?.material==='shoulder'?3*Math.max(0,.70-ground.grip)**2:0;
      const height=ground===undefined?rise:ground.height-hub.y;
@@ -1028,7 +1080,7 @@ export class Cruise {
    const reserve=T.MathUtils.smoothstep(soc,attack?0:.12,attack?.45:.65);
    assist*=(attack?.55+.45*reserve:reserve)*(1-fast*(attack?.55:.8));
  }
- const availableForce=this.gearbox.update(h,drivenSpeed,this.speed,assist);
+ const availableForce=this.gearbox.update(h,drivenSpeed,this.speed,assist*this.assistLimit);
  const desiredAcceleration=T.MathUtils.clamp((target-this.speed)*4+feedforward,-40,cruise?4.5:attack?14:10.5);
  this.accelerationCommand+=T.MathUtils.clamp(desiredAcceleration-this.accelerationCommand,-180*h,(cruise?24:attack?100:65)*h);
  const tangent=this.tangentAt(this.distance),slope=Math.atan2(tangent.y,Math.hypot(tangent.x,tangent.z));
@@ -1055,7 +1107,8 @@ export class Cruise {
  const opening=wingOpening(this.wingTravel);
  const vertical=this.speed**2*T.MathUtils.lerp(this.verticalCurve[index],this.verticalCurve[(index+1)%this.verticalCurve.length],this.distance/this.planStep-index);
  const suspension=this.dynamics.suspension;
- const resistance=platformForces(this.speed,opening,suspension.frontGap,suspension.rearGap,suspension.beta,suspension.density).drag+this.dynamics.rollingDrag+lateralParameters.mass*9.81*Math.sin(slope);
+ suspension.setInlet(this.speed,this.dynamics.vy);
+ const resistance=platformForces(suspension.airSpeed,opening,suspension.frontGap,suspension.rearGap,suspension.beta,suspension.density,suspension.roll).drag+this.dynamics.rollingDrag+lateralParameters.mass*9.81*Math.sin(slope);
  const corner=this.region(this.s);
  const learned=this.memory.corners[corner];
  const frontLock=Math.max(-this.dynamics.tyres.FL.slip,-this.dynamics.tyres.FR.slip);
@@ -1253,6 +1306,6 @@ export class Cruise {
  }));
  const suspension=this.dynamics.suspension;
  const front=suspension.frontDownforce;
- const tyres=Object.fromEntries(corners.map(k=>{const t=this.dynamics.tyres[k];return [k,{temperature:t.temperature,degradation:this.wearEnabled?t.degradation*100:0,pressure:t.pressure,contact:t.contactPressure,wear:1000*Math.max(...t.wear),locked:t.locked}];}));
- return {compound:this.tyreCompound,pitStation:this.activePitStation,invalidLap:this.invalidLap,recovering:this.recovering,attempt:this.attempt,validLaps:this.history.length,platform:{wing:wingOpening(this.wingTravel),frontGap:suspension.frontGap,rearGap:suspension.rearGap},liveDelta:this.liveDelta(),report:this.flying||this.finishHold>0?this.report:undefined,power:{electric:this.gearbox.electricKw,wheels:this.gearbox.driveKw,energy:this.energyEnabled?this.gearbox.energy/energyWindow:1},aero:{front,rear:suspension.downforce-front,drag:suspension.drag},tyres,station:this.track.wrap(this.s),finishHold:this.finishHold>0,gear:this.gearbox.index+1,rpm:this.gearbox.rpm,throttle:this.gearbox.throttle,brake:this.gearbox.brake,phase:this.lastLap?'in':this.timed?'timed':'out',lap:Math.min(this.count,Math.max(0,this.lap-1)),lastLap:this.history.at(-1)?.[2],bestLap:Math.min(...this.history.map(row=>row[2])),timingRows,splits:[...this.splits],aeroZone:this.aeroZone,status:this.status,speed:this.speed*3.6,progress:this.distance/this.track.length,elapsed:this.elapsed,distance:this.travelled,roll:this.dynamics.suspension.roll*180/Math.PI,pitch:this.dynamics.suspension.pitch*180/Math.PI,heave:this.dynamics.suspension.heave*1000,loads:{...this.displayedLoads},steer:this.dynamics.steer*180/Math.PI,lateralG:this.dynamics.ay/9.81,slip:Math.atan2(this.dynamics.vy,Math.max(this.speed,.1))*180/Math.PI};}
+ const tyres=Object.fromEntries(corners.map(k=>{const t=this.dynamics.tyres[k];return [k,{temperature:t.temperature,core:t.coreTemperature,degradation:this.wearEnabled?t.degradation*100:0,pressure:t.pressure,contact:t.contactPressure,wear:1000*Math.max(...t.wear),locked:t.locked}];}));
+ return {compound:this.tyreCompound,pitStation:this.activePitStation,invalidLap:this.invalidLap,recovering:this.recovering,attempt:this.attempt,validLaps:this.history.length,platform:{airSpeed:suspension.airSpeed,beta:suspension.beta,wing:wingOpening(this.wingTravel),frontGap:suspension.frontGap,rearGap:suspension.rearGap},liveDelta:this.liveDelta(),report:this.flying||this.finishHold>0?this.report:undefined,power:{electric:this.gearbox.electricKw,wheels:this.gearbox.driveKw,energy:this.energyEnabled?this.gearbox.energy/energyWindow:1},aero:{front,rear:suspension.downforce-front,drag:suspension.drag},tyres,station:this.track.wrap(this.s),finishHold:this.finishHold>0,gear:this.gearbox.index+1,rpm:this.gearbox.rpm,throttle:this.gearbox.throttle,brake:this.gearbox.brake,phase:this.lastLap?'in':this.timed?'timed':'out',lap:Math.min(this.count,Math.max(0,this.lap-1)),lastLap:this.history.at(-1)?.[2],bestLap:Math.min(...this.history.map(row=>row[2])),timingRows,splits:[...this.splits],aeroZone:this.aeroZone,status:this.status,speed:this.speed*3.6,progress:this.distance/this.track.length,elapsed:this.elapsed,distance:this.travelled,roll:this.dynamics.suspension.roll*180/Math.PI,pitch:this.dynamics.suspension.pitch*180/Math.PI,heave:this.dynamics.suspension.heave*1000,loads:{...this.displayedLoads},steer:this.dynamics.steer*180/Math.PI,lateralG:this.dynamics.ay/9.81,slip:Math.atan2(this.dynamics.vy,Math.max(this.speed,.1))*180/Math.PI};}
 }

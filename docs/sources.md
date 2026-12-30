@@ -3,6 +3,9 @@
 | 素材 | 在 Formula one 中的用途与修改 | 来源与许可说明 |
 | --- | --- | --- |
 | 2026 Redbull RB22 | Tyler_Dave 制作，经 AgentiLoop/F1 获取。上游修改了贴图中的金色紧固件；Formula one 烘焙模型变换、统一比例、拆分四轮与活动翼面，保留原车涂装。 | [Sketchfab 原作](https://sketchfab.com/3d-models/2026-redbull-rb22-0a3d24a58e0549d591a5a48c22eec383) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [AgentiLoop/F1](https://github.com/AgentiLoop/F1) · [上游署名记录](../vehicles/rb22/sources/UPSTREAM-CREDITS.md) |
+| [白衣车手](../public/drivers/white-suit.glb) | 取赛车服网格重排为斜躺坐姿，重做袖口与布料分区。使用手指骨骼权重烘焙握持、换挡和离合姿态。保留一侧网格，运行时镜像并分别控制双臂。 | [Mint Race Car Driver Character](https://mint.gg/free-3d-models/race-car-driver-character) 与 [Godot XR Tools 手部模型](https://github.com/GodotVR/godot-xr-tools/blob/6fc5361db295c12b5e51ee5b9fee09751a4458e7/addons/godot-xr-tools/hands/License.md) 均为 CC0，手部作者为 Miodrag Sejic |
+| 车手姿势、头盔与 HANS | 参考弯道视线、固定握点和手指联动，为方程式座舱独立制作。尺寸由照片与当前车模估算。 | [Blind Crest 骑手](https://github.com/zavrenn/blind-crest/blob/4a563e7bb6666e07e83443a734ed31a89153e70e/src/rider.js#L506-L536) · [手指动作](https://github.com/zavrenn/blind-crest/blob/4a563e7bb6666e07e83443a734ed31a89153e70e/src/gloves.js#L311-L366) · [FIA 护颈示意](https://www.fia.com/sites/default/files/fia_standard_guidelines_-_frontal_head_restrain.pdf#page=8) |
+| 摩纳哥主隧道 | 按比赛方向核对临港开口与陆侧实墙。 | [FIA 赛道图](https://www.fia.com/sites/default/files/media_kit_2026_gb_03.06_1.pdf#page=16) · [道路实拍](https://www.autoblog.nl/nieuws/we-reden-een-rondje-monaco-f1-circuit-video-3485456) |
 | 24 站平面布局 | 将 Tomislav Bacinger 的经纬度中心线投影为米制坐标，用于赛道缩略图、路带和格线定位。 | [f1-circuits](https://github.com/bacinger/f1-circuits) · [MIT 许可全文](../references/circuits/layouts/LICENSE-layout.md) |
 | 路宽、杆位与 Spa 高程 | FIA 清单提供参考宽度与杆位侧；Spa 官方地图提供离散高程点，赛事指南提供宽度范围。 | [FIA 2026 清单](https://www.fia.com/sites/default/files/circuits_fia20261104.pdf) · [2023 清单](https://www.fia.com/sites/default/files/circuits_fia20231022.pdf) · [2026 本地原件](../references/circuits/terrain/FIA-2026-circuits.pdf) · [2023 本地原件](../references/circuits/terrain/FIA-2023-circuits.pdf) · [Spa 官方地图](https://www.spa-francorchamps.be/assets/e70cff50-ae5d-4aaa-896b-54c8a953a357/all-plan-acces.pdf) · [赛事指南](https://press.fiawec.com/assets/fileuploads/66/12/66124edb6859e.pdf) |
 | 其余 23 站高程 | 沿中心线采样 Mapzen 地形瓦片，5 站另用 OpenF1 参考圈修正相对高程。不同地区的原始数据提供方与使用条件见上游署名。 | [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) · [数据提供方与署名](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) |
@@ -109,7 +112,9 @@ Eau Rouge 至 Raidillon 的局部高程使用佩雷兹 2024 年比利时站第 4
 
 底板前后测点和四轮连杆顶点取自当前 RB22 社区模型，可用 `node scripts/vehicles/build-suspension-rig.mjs` 从项目 GLB 重建。装配基准按模型相对轮心下移 43 mm，并加入 0.22° 前低后高的静态倾角。该位移与实际底板离地间隙分开计算。前后翼有效面积、底板离地效率曲线、偏航灵敏度与防倾杆刚度均为模拟估值。遥测中的离地间隙、下压力和轮载为模型输出。
 
-各站用本地地形资料的高程中位数和赛道中心线的相对高程估计海拔，斯帕直接使用赛道高程。[标准大气近似](../src/simulation/vehicle/Atmosphere.ts)给出干空气密度。前后轴下压力、阻力和侧向力共用动压 ½ρv²。没有接入实时气象或横风。可参考 NASA 的[大气模型](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/earth-atmosphere-equation-metric/)与[阻力方程](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/drag-equation/)。
+各站用本地地形资料的高程中位数和赛道中心线的相对高程估计海拔，斯帕直接使用赛道高程。[标准大气近似](../src/simulation/vehicle/Atmosphere.ts)给出干空气密度，再按相对于 15°C 基准场次的温差修正。固定风矢量投影至车身纵横轴，与车辆速度合成相对来流。机翼和底板使用来流的正向分量计算动压，侧向力和阻力按来流方向投影。未接入实时气象。可参考 NASA 的[大气模型](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/earth-atmosphere-equation-metric/)与[阻力方程](https://www1.grc.nasa.gov/beginners-guide-to-aeronautics/drag-equation/)。
+
+[投影测量脚本](../scripts/vehicles/measure-aero.mjs)把已有 RB22 社区模型的不透明三角面投影到 2.5 mm 网格，重叠部分只计一次。[计算结果](../vehicles/rb22/rig/aero-projections.json)为正面 1.499 m²、侧面 3.652 m²、侧面形心在轴距中点后 0.128 m。底板用左右两条等效带计算离地间隙和滚转力矩，各距中线 0.458 m，保留平面投影的横向二阶矩。假设侧面压力均匀，以投影形心近似侧向力作用点。阻力系数、横风灵敏度和地效曲线仍需工程估计，投影本身无法给出压力分布。
 
 ### 翼面压力与烟流速度参考
 
@@ -123,11 +128,13 @@ Eau Rouge 至 Raidillon 的局部高程使用佩雷兹 2024 年比利时站第 4
 
 八组评估覆盖 T1、T2–T4、T5–T7、T8–T9、T10–T11、T12–T14、T15–T17、T18–T19。每组联合采样三个入弯位置、三个弯心时机和三个出弯位置，按出口直道计时门的总耗时排序。当前圈的获选路径与制动色带使用同一组规划数据。候选策略仍在后台进行比较，场景只显示获选走线。
 
-电量消耗与轮胎磨损默认关闭。模拟器按 [FIA 2026 技术规则第 19 版 C5.2.7–12](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_c_technical_-_iss_19_-_2026-06-25.pdf#page=65) 的干地常规工况设置电机上限。可用电量窗口为 4 MJ，每圈基础回收上限为 8.5 MJ，电功率上限为 350 kW，电机曲轴等效扭矩上限为 500 N·m。起步达到 50 km/h 后才允许部署。常规部署功率从 290 km/h 开始递减，345 km/h 归零。未模拟超车特例、低抓地条件、分站限功率路段和赛事临时调整的回收额度。
+电量消耗与轮胎磨损默认关闭。模拟器按 [FIA 2026 技术规则第 19 版 C5.2.7–12](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_c_technical_-_iss_19_-_2026-06-25.pdf#page=65) 的干地常规工况设置电机上限。可用电量窗口为 4 MJ，每圈基础回收上限为 8.5 MJ，电功率上限为 350 kW，电机曲轴等效扭矩上限为 500 N·m。起步达到 50 km/h 后才允许部署。常规部署功率从 290 km/h 开始递减，345 km/h 归零。未模拟超车特例、分站限功率路段和赛事临时调整的回收额度。湿地和积水把电机可用助力分别乘以 0.70 和 0.50，并在行驶中关闭直道模式。这两个比例及统一关闭策略由模拟器设定，不代表 FIA 逐站发布的限制。
 
-[动力单元](../src/simulation/vehicle/Gearbox.ts)使用估计的 400 kW 内燃机峰值、齿比、换挡扭矩过渡、93% 电驱效率和 88% 回收效率。电量变化以实际后轴转动做功为依据。回收不足的制动力由摩擦制动承担，摩擦制动功的 3.5% 以 14 秒时间常数向轮胎传递，作为简化的轮辋传热估值。
+[动力单元](../src/simulation/vehicle/Gearbox.ts)按 [FIA C5.2.3–4](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_c_technical_-_iss_19_-_2026-06-25.pdf#page=65)计算燃料能量流量上限，单位为 MJ/h，取 3000 和 165 + 0.27 × 转速（rpm）中较小的值。假设峰值热效率为 48%，对应约 400 kW 的内燃机机械功率上限。[F1 官方对起步的说明](https://www.formula1.com/en/latest/article/explained-why-race-starts-will-be-different-in-2026.7ADR4zkfl299T7i3ZYVTYK)用于确定涡轮响应的方向。增压上升时间常数按转速取 0.13–0.45 秒，换挡 65 ms 内最大扭矩衰减 14%，电驱效率 93%，回收效率 88%，这些均为模型假设。电量变化以实际后轴转动做功为依据。回收不足的制动力由摩擦制动承担，摩擦制动功的 3.5% 以 14 秒时间常数向轮胎传递，作为简化的轮辋传热估值。
 
-[四轮模型](../src/simulation/vehicle/LateralDynamics.ts)逐轮分配纵向与横向抓地力。[TUM 通用赛车配置](../references/vehicle-dynamics/TUM_racecar.ini)提供滚阻系数起点 0.013。轮速、胎压、轮载、配方和松散地面会改变行驶阻力。轮胎使用带饱和及峰后衰减的滑移近似，相关概念见[纵向滑移与轮胎力](https://www.mathworks.com/help/sdl/ref/tiremagicformula.html)。[Pirelli 公布的 2026 配方](https://press.pirelli.com/pirelli-reveals-2026-f1-tyres-a-fresh-logo-design-and-new-compounds/)按分站选择。平台用红、黄、白模拟三种相对等级，温度窗口、压力响应、磨损和抓地力曲线均为工程估值。未使用车队实测轮胎台架数据。
+[总传动比复算脚本](../scripts/vehicles/calibrate-gearing.mjs)读取 21 站本地 2026 年 OpenF1 遥测，示例见[墨尔本数据来源](../circuits/melbourne/sources/sessions/source.json)。保留相邻三帧同挡、转速超过 5500 rpm 且车速超过 45 km/h 的样本，用发动机角速度乘后轮半径再除以车速。3 号车至少 20 个样本时取本车中位数。1、3 挡分别只有 0、7 个样本，改用每站至少 3 个样本的站内中位数，再跨站取中位数。结果包含轮胎滑移和有效半径误差，无法据此确认原厂齿数。
+
+[四轮模型](../src/simulation/vehicle/LateralDynamics.ts)逐轮分配纵向与横向抓地力。[TUM 通用赛车配置](../references/vehicle-dynamics/TUM_racecar.ini)提供滚阻系数起点 0.013。轮速、胎压、轮载、配方和松散地面会改变行驶阻力。轮胎使用带饱和及峰后衰减的滑移近似，相关概念见[纵向滑移与轮胎力](https://www.mathworks.com/help/sdl/ref/tiremagicformula.html)。[Pirelli 公布的 2026 配方](https://press.pirelli.com/pirelli-reveals-2026-f1-tyres-a-fresh-logo-design-and-new-compounds/)按分站选择。平台用红、黄、白模拟三种相对干胎等级，用绿、蓝模拟半雨胎和全雨胎，温度窗口、压力响应、磨损和抓地力曲线均为工程估值。未使用车队实测轮胎台架数据。
 
 - Brembo 2025 Spa 数据中 T1、T5、T18 峰值减速度分别为 4.6、4.7、4.7G，制动距离分别为 117、93、114 米。来源 [Brembo Spa 制动表](https://brem-p-001.sitecorecontenthub.cloud/api/public/content/570dbacfd321487ea315d58fe477b029?v=54dc7ca7)。
 - Mercedes 的说明给出 Spa 总高差约 102 米，Eau Rouge 压缩段约 3G 垂向载荷。现有路带高差约 97 米，逐点倾角字段为零，需要带地理坐标的测绘资料进一步校准。来源 [Mercedes 赛道高程说明](https://www.mercedesamgf1.com/news/the-impact-of-track-elevation-in-f1)。
@@ -159,7 +166,9 @@ T-Cam 外壳从现有 GLB 分离，保留原模型的颜色、贴图与材质；
 
 ### 轮胎配方与主动翼连杆
 
-干地配方以现有软胎为基准：软／中性／硬胎抓地力倍率为 1.00／0.97／0.94，磨损倍率为 1.00／0.72／0.50，为本平台的相对调校。配方参数由实时动力学与后台走线规划共用，侧壁只重着色原配方标记。换胎恢复 80°C、160 kPa、零磨损与零平斑，保留轮速和轮胎相位。
+[配方表](../src/simulation/vehicle/TyreCompound.ts)由实时动力学与后台走线规划共用，以软胎为基准。开启磨损时，参考[倍耐力加热毯说明](https://press.pirelli.com/russell-secures-pole-in-a-thrilling-qualifying-session/)，干胎和半雨胎以 70°C、全雨胎以 40°C 起步。加热毯设定仅用作初始温度近似。新胎初始表压统一设为 160 kPa，清除磨损和平斑，保留轮速和轮胎相位。滑移加热胎面，滚动变形和轮辋传热主要加热胎体，胎面与胎体交换热量。以胎体温度近似胎内气体温度，按绝对温度和绝对压力计算热态胎压。
+
+[倍耐力轮胎介绍](https://www.pirelli.com/tyres/en-gb/motorsport/car/formula-1)用于区分潮湿和积水工况下的适用配方。[水膜模型](../src/simulation/vehicle/Conditions.ts)按车速、胎压、磨损和排水能力削弱接触力，并增加排水阻力和接地散热。0.28 mm 和 1.15 mm 是全场均一的模拟水深，未使用逐弯实测水深。侧壁色环和程序生成的沟槽用于识别配方，不对应厂商花纹扫描。
 
 主动翼构型依据 [FIA 2026 技术规则 Issue 21](https://www.fia.com/system/files/documents/fia_2026_f1_regulations_-_section_c_technical_-_iss_21_-_2026-10-19.pdf) C3.10.10 与 C3.11.6：前翼采用左右对称的双襟翼组件，绕各侧前缘轴减小迎角；后翼活动翼片保持内部几何关系，绕同一横轴转动。后翼转轴位于组件后半部，打开时前缘抬起、翼片整体收平，匹配用户提供的 RB22 正面开闭参考图。开角从当前模型弦线估算，前翼约 22°、后翼约 36°；沿用 300 ms 平滑过渡。
 
@@ -174,3 +183,32 @@ T-Cam 外壳从现有 GLB 分离，保留原模型的颜色、贴图与材质；
 ### 头盔视角转头范围
 
 [HANS 官方 FAQ](https://www.hansdevice.com/faq/)说明滑动系带允许驾驶员左右观察，并未给出统一的驾驶转头角度。当前座舱采用左右 55°、向上 18°、向下 30°的保守模拟限位，侧转时进一步缩小俯仰范围；这些是交互调校参数，非 FIA 规定或车手实测关节范围。鼠标输入只控制眼位朝向，不移动机位或改变驾驶决策。
+
+### 雨景与镜片
+
+画面对照采用[英特拉格斯雨战第一视角](https://www.bilibili.com/video/BV1eaWE6qEWq/)和[雨战头盔视角](https://www.bilibili.com/video/BV1fDEV6nEmZ/)。用它们判断近处水滴失焦、镜片上的残留和远景对比度变化。视频仅作视觉参考，项目不包含视频帧。
+
+[镜片状态](../src/scene/camera/LensRain.ts)使用 Three.js 的 [GPUComputationRenderer](https://threejs.org/docs/pages/GPUComputationRenderer.html) 交替写入两张状态纹理，保留水滴位置、尺寸和寿命。水滴高度叠加、折射与离焦参考 [Codrops 的雨滴实验](https://tympanus.net/codrops/2015/11/04/rain-water-effect-experiments/)。[湿柏油](../src/scene/environment/WetRoad.ts)与[反射](../src/scene/camera/WetOptics.ts)参考 [Sébastien Lagarde 对动态降雨与湿表面的分析](https://seblagarde.wordpress.com/2013/01/03/water-drop-2b-dynamic-rain-and-its-effects/)，将大范围湿润和小块积水分别处理。屏幕外的反射用天空亮度近似。
+
+[汽车表面水滴与气流研究](https://www.jstage.jst.go.jp/article/jsaeijae/6/4/6_20154066/_article/-char/en)和[风与重力作用下的水滴脱附研究](https://arxiv.org/abs/2009.04059)用于选择需要考虑的力。头盔采用倾斜双曲率面近似，按落点计算切向气流、惯性、重力及附着。面罩曲率、各天气风速区间、车漆挂水与污物沉积速率均为实时渲染的工程估值。没有直接套用其他试验表面的材料常数。
+
+雨量、轮载、轮速和相对来流来自当前工况与车辆状态。水滴附着阈值、喷雾扩散、光学散射及能见度为经验参数。单车场景只生成本车甩水，未模拟跟随另一辆赛车时的水雾。
+
+[实时雨景渲染研究](https://advances.realtimerendering.com/s2006/Tatarchuk-Rain.pdf)用于参考近景雨线、撞击和水面响应的分层处理。镜片上的落点独立采样，铺展、附着和脱离的时间尺度为模拟值。按 Three.js [FilmPass](https://threejs.org/docs/pages/FilmPass.html) 的思路将轻微亮度颗粒合入镜头处理，随模拟时间暂停。
+
+### 赛道近景材质
+
+[本地资源](../public/materials/)来自 Poly Haven，[许可为 CC0](https://polyhaven.com/license)。各站共用原始 1K JPEG，共 11 张，颜色纹理按 sRGB 解码，高度、法线和粗糙度使用线性数据。
+
+| 用途 | 素材和作者 | 使用通道 |
+| --- | --- | --- |
+| 主路、维修道、标线和缓冲区 | [Clean Asphalt](https://polyhaven.com/a/clean_asphalt) · Dimitrios Savva | 颜色、高度、OpenGL 法线 |
+| 护墙、路肩和维修区铺装 | [Rough Concrete](https://polyhaven.com/a/rough_concrete) · Dimitrios Savva | 颜色、OpenGL 法线 |
+| 路肩漆面和防撞墙蒙皮 | [Painted Concrete 02](https://polyhaven.com/a/painted_concrete_02) · Rob Tuytel | 粗糙度 |
+| 护栏、金属支柱和卷帘门 | [Corrugated Iron 02](https://polyhaven.com/a/corrugated_iron_02) · Sergej Majboroda、Jenelle van Heerden | 粗糙度 |
+| 砂石床 | [Gravel Floor 02](https://polyhaven.com/a/gravel_floor_02) · Dimitrios Savva、Jenelle van Heerden | 颜色、OpenGL 法线 |
+| 草地和沙地 | [Grass Ground](https://polyhaven.com/a/grass_ground)、[Sand 03](https://polyhaven.com/a/sand_03) · Charlotte Baglioni | 颜色 |
+
+[材质实现](../src/scene/environment/TrackMaterials.ts)在 Three.js [MeshStandardMaterial](https://threejs.org/docs/pages/MeshStandardMaterial.html) 上沿用各站的路面几何与色板，将样本的明暗、法线和粗糙度映射到相应表面。接缝、污迹、橡胶转移和漆面磨损由着色器生成。局部积水使用合成的低洼分布，各站均未进行现场扫描或逐弯排水测量。
+
+[固定设施投影](../src/scene/environment/TrackShadows.ts)在镜头附近缓存光源深度，随视野移动平滑淡出。墙脚遮蔽根据实际截面计算，参考 [GDC 关于接触遮蔽的介绍](https://gdcvault.com/play/1015532/Ambient-Occlusion-Fields-and-Decals)。表面颜色、法线和阴影都不改变轮胎接触高度或碰撞范围。

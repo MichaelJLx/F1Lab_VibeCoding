@@ -14,20 +14,29 @@ export function deploymentLimit(speed:number){
 // Estimated overall ratios, combustion curve and driveline losses.
 export const shiftRpm=11400;
 const shiftTime=.065;
-const ratios=[16.0,12.39,9.81,8.11,6.84,5.98,5.29,4.73];
+// Current model wheel radius × rpm/road speed. See scripts/vehicles/calibrate-gearing.mjs.
+export const ratios=[15.469,12.270,9.547,8.558,7.082,6.132,5.328,4.753] as const;
 const radius=(rig.wheels.RL.radius+rig.wheels.RR.radius)/2;
 const crankTorqueLimit=500;
 function rpmAt(speed:number,index:number){return speed/radius*60/(2*Math.PI)*ratios[index];}
+// C5.2.3–4 in MJ/h. Approximate full-load efficiency, not a fuel map.
+export function fuelEnergyLimit(rpm:number){
+ return Math.min(3000,165+.27*Math.max(0,rpm));
+}
+export function combustionPower(rpm:number){
+ const efficiency=.48-.025*Math.max(0,(9000-rpm)/4000);
+ return Math.max(0,fuelEnergyLimit(rpm)*1e6/3600*efficiency);
+}
 function combustionAt(speed:number,index:number){
  const rpm=Math.max(5000,rpmAt(speed,index));
- const torque=Math.min(440,400000/(rpm*2*Math.PI/60))*Math.min(1,.65+rpm/20000);
+ const torque=Math.min(440,combustionPower(rpm)/(rpm*2*Math.PI/60));
  return torque*ratios[index]/radius*.97*Math.max(0,Math.min(1,(14800-rpm)/800));
 }
 function motorAt(speed:number,index:number,power:number){
  return Math.min(crankTorqueLimit*ratios[index]/radius,power*motorEfficiency/Math.max(1,speed));
 }
-export function plannedForce(speed:number,deployment=true){
- const power=deployment?deploymentLimit(speed):0;
+export function plannedForce(speed:number,deployment=true,assist=1){
+ const power=deployment?deploymentLimit(speed)*assist:0;
  let peak=0;
  for(let i=0;i<ratios.length;i++){
    if(rpmAt(speed,i)>shiftRpm && i<ratios.length-1)continue;
@@ -39,6 +48,9 @@ export class Gearbox{
  consumption=false;deploymentAllowed=true;energy=energyWindow;
  recharged=0;
  electricKw=0;driveKw=0;recoveredFraction=0;
+ // Fraction of steady compressor boost. Use exhaust demand from the last
+ // step so a lift, a shift and a return to throttle have distinct responses.
+ boost=0;
  private combustionForce=0;
  private electricalLimit=0;
  index=0;rpm=5000;shift=0;throttle=0;brake=0;
@@ -78,10 +90,14 @@ export class Gearbox{
      else if(this.index>0 && rpmAt(speed,this.index-1)<9900){this.index--;this.shift=shiftTime;}
    }
    this.rpm=Math.round(Math.max(5000,rpmAt(speed,this.index)));
-   // Overlapping engagement: brief torque dip during handover, no
-   // rectangular 62% power cut for the entire shift lockout.
-   const coupling=1-.28*Math.sin(Math.PI*this.shift/shiftTime)**2;
-   this.combustionForce=combustionAt(speed,this.index)*coupling;
+   // Seamless dog engagement retains most axle torque. The 65 ms gear
+   // handover lockout is longer than the interruption in transmitted power.
+   const coupling=1-.14*Math.sin(Math.PI*this.shift/shiftTime)**2;
+   const rev=Math.min(1,this.rpm/10000);
+   const target=Math.min(1,.16*rev+this.throttle*(.76+.30*rev));
+   const lag=target>this.boost?.45-.32*rev:.48;
+   this.boost+=(target-this.boost)*(1-Math.exp(-dt/lag));
+   this.combustionForce=combustionAt(speed,this.index)*coupling*(.58+.42*this.boost);
    // Use road speed for the regulation and shaft speed for delivered torque.
    // Soften the final 0.5 MJ rather than cutting torque at an empty pack.
    const budget=this.consumption?Math.min(1,this.energy/5e5):1;

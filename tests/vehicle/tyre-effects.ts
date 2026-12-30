@@ -3,7 +3,7 @@ import test from 'node:test';
 import {Tyre} from '../../src/simulation/vehicle/Tyre';
 import {nominalGap} from '../../src/simulation/vehicle/AeroPlatform';
 import {Suspension} from '../../src/simulation/vehicle/Suspension';
-import {TyreSmoke} from '../../src/scene/effects/TyreSmoke';
+import {TyreSmoke,sprayFlux} from '../../src/scene/effects/TyreSmoke';
 import {SkidSparks} from '../../src/scene/effects/SkidSparks';
 import * as T from 'three';
 
@@ -33,7 +33,22 @@ test('independent bump and flat-spot runout move their own hubs; heavy braking l
  assert.ok(s.loads.FL+s.loads.FR>s.loads.RL+s.loads.RR);
  assert.ok([s.heave,s.pitch,...Object.values(s.loads)].every(Number.isFinite));
 });
-test('smoke pool stays bounded and clears',()=>{
+test('loaded rolling tyres pump more spray than a locked wheel, with no spray at rest',()=>{
+ const t=new Tyre(.35);
+ t.compound='wet';
+ const locked=sprayFlux(t,3000,1.15,34);
+ assert.ok(locked>0);
+ t.omega=34/.35;
+ const wet=sprayFlux(t,3000,1.15,34);
+ assert.ok(wet>locked);
+ assert.ok(wet>sprayFlux(t,3000,.28,34));
+ assert.ok(wet>sprayFlux(t,900,1.15,34));
+ assert.equal(sprayFlux(t,0,1.15,34),0);
+ assert.equal(sprayFlux(t,3000,0,34),0);
+ assert.equal(sprayFlux(t,3000,1.15,0),0);
+ t.compound='soft';assert.ok(wet>sprayFlux(t,3000,1.15,34));
+});
+test('smoke and wet spray share a bounded pool, unloaded wheels emit no spray',()=>{
  const tyres=Object.fromEntries(['FL','FR','RL','RR'].map(k=>[k,new Tyre(.35)]));
  for(const t of Object.values(tyres))t.smokePower=200000;
  const car=new T.Group(),wheels=Object.fromEntries(Object.keys(tyres).map(k=>{const pivot=new T.Group();pivot.position.y=.35;car.add(pivot);return [k,{pivot,radius:.35}];}));
@@ -41,6 +56,18 @@ test('smoke pool stays bounded and clears',()=>{
  const smoke=new TyreSmoke(1);for(let i=0;i<180;i++)smoke.update(1/60,cruise,wheels,car,1);
  assert.ok((smoke.mesh.geometry as T.InstancedBufferGeometry).instanceCount>0);assert.ok((smoke.mesh.geometry as T.InstancedBufferGeometry).instanceCount<=256);
  smoke.clear();assert.equal(smoke.mesh.visible,false);
+ cruise.weather={water:1.15};
+ const loads={FL:0,FR:0,RL:0,RR:0};
+ cruise.dynamics.suspension={loads};
+ smoke.update(1/30,cruise,wheels,car,1);
+ assert.equal(smoke.mesh.visible,false);
+ for(const t of Object.values(tyres))t.smokePower=0;
+ loads.FL=3000;
+ smoke.update(1/30,cruise,wheels,car,1);
+ assert.ok(smoke.mesh.visible);
+ cruise.status='idle';
+ smoke.update(1/30,cruise,wheels,car,1);
+ assert.equal((smoke.mesh.geometry as T.InstancedBufferGeometry).instanceCount,0);
 });
 
 test('each suspension responds to its own kerb and rebounds, with shared pitch and roll',()=>{

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {InstancedMesh,Matrix4,Vector3} from 'three';
-import {StartSequence} from '../../src/simulation/driving/StartSequence';
+import {StartClutch,StartSequence} from '../../src/simulation/driving/StartSequence';
 import {Cruise} from '../../src/simulation/driving/Cruise';
 import {RacingLine} from '../../src/simulation/driving/RacingLine';
 import {CircuitTrack} from '../../src/tracks/CircuitTrack';
@@ -9,21 +9,37 @@ import {circuitData} from '../../src/tracks/CircuitRegistry';
 import {StartGantry} from '../../src/scene/environment/StartGantry';
 
 test('red groups light one second apart and extinguish together on a rendered frame',()=>{
- for(const random of [0,.5,.999]){
+ for(const [random,delay] of [[0,100],[.5,1800],[1,3500]]){
    const lights=new StartSequence(100,()=>random);
    lights.frame(100);assert.ok(lights.blue);assert.equal(lights.reds,0);
    lights.frame(350);assert.ok(!lights.blue);
    for(let i=0;i<5;i++){
-     lights.frame(5100+i*1000);
+     lights.frame(1100+i*1000);
      assert.equal(lights.reds,i+1);assert.ok(!lights.blue);
    }
-   const due=9100+200+random*2800;
+   const due=5100+delay;
    lights.frame(due-1);assert.equal(lights.reds,5);
    assert.equal(lights.reaction(due-1),undefined);
    lights.frame(due+8);assert.equal(lights.reds,0);
    assert.equal(lights.reaction(due+5),undefined);
    lights.frame(due+25);assert.equal(lights.reaction(due+231),223);
  }
+});
+test('clutch release must match the hold and occur after lights out',()=>{
+ const clutch=new StartClutch();
+ assert.ok(clutch.hold('keyboard',0));
+ assert.ok(!clutch.hold('keyboard',1));
+ assert.ok(!clutch.hold(2,2));
+ assert.equal(clutch.release(2,3),undefined);
+ assert.equal(clutch.release('keyboard',3000),'early');
+ assert.ok(clutch.hold(5,4000));
+ for(let t=5000;t<=9000;t+=1000)clutch.sequence!.frame(t);
+ clutch.sequence!.frame(12500);
+ assert.equal(clutch.release(5,12680),180);
+ assert.equal(clutch.release(5,12690),undefined);
+ assert.ok(clutch.hold('keyboard',13000));
+ clutch.cancel();
+ assert.equal(clutch.release('keyboard',13100),undefined);
 });
 test('grid launches from rest without the pit limiter and reset returns to the pit',()=>{
  for(const id of ['be-1925','it-1922']){

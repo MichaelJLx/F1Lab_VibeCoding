@@ -1,62 +1,84 @@
 import {useLayoutEffect,useRef,useState} from 'react';
 import type {Inspector} from '../../scene/Inspector';
-import {StartSequence} from '../../simulation/driving/StartSequence';
+import {StartClutch} from '../../simulation/driving/StartSequence';
 
-export function GridStart({engine,onLaunch,onFault}:{
- engine:Inspector;onLaunch:(ms:number)=>void;onFault:()=>void;
-}){
- const [fault,setFault]=useState('');
- const press=useRef<(time:number)=>void>(()=>{});
- const callbacks=useRef({onLaunch,onFault});
- callbacks.current={onLaunch,onFault};
+type Props={engine:Inspector;onLaunch:(ms:number)=>void;onHold:(held:boolean)=>void;onFault:()=>void};
+export function GridStart(props:Props){
+ const {engine}=props;
+ const [clutch]=useState(()=>new StartClutch());
+ const [status,setStatus]=useState('按住空格 · 熄灯松开');
+ const callbacks=useRef(props);
+ callbacks.current=props;
+ const input=useRef<HTMLButtonElement>(null);
  useLayoutEffect(()=>{
-   if(fault)return;
-   let sequence:StartSequence|undefined;
    let active=true;
-   // Only the physical gantry signals lights out. React handles inputs and results.
-   const update=(now:number)=>{
-     sequence??=new StartSequence(now);
-     sequence.frame(now);
-     engine.gantry.set(sequence.reds,sequence.blue);
-   };
-   const stop=()=>{
-     active=false;
+   const clear=()=>{
+     clutch.cancel();
      engine.onStartFrame=undefined;
      engine.gantry.set(0,false);
    };
-   const interrupt=()=>{
-     if(!active)return;
-     stop();setFault('发车中断');callbacks.current.onFault();
+   const cancel=()=>{
+     if(!clutch.sequence)return;
+     clear();setStatus('已中断 · 按住重试');
+     callbacks.current.onHold(false);callbacks.current.onFault();
    };
-   const attempt=(time:number)=>{
-     if(!active)return;
-     const ms=sequence?.reaction(time);
-     stop();
-     if(ms===undefined){setFault('抢跑');callbacks.current.onFault();return;}
-     engine.launch(ms);
-     callbacks.current.onLaunch(ms);
+   const hold=(source:'keyboard'|number)=>{
+     if(!active||!engine.cruise.awaitingStart||!clutch.hold(source,performance.now()))return;
+     callbacks.current.onHold(true);
+     setStatus('离合已踩下 · 等待熄灯');
+     engine.onStartFrame=now=>{
+       const sequence=clutch.sequence!;
+       const wasLit=sequence.lightsOutAt===undefined;
+       sequence.frame(now);
+       engine.gantry.set(sequence.reds,sequence.blue);
+       if(wasLit&&sequence.lightsOutAt!==undefined)setStatus('松开离合');
+     };
    };
-   const keydown=(e:KeyboardEvent)=>{
-     if(!active || e.code!=='Space' || e.isComposing || e.altKey || e.ctrlKey || e.metaKey)return;
-     if(e.target instanceof HTMLElement && (e.target.matches('input,select,textarea')||e.target.isContentEditable))return;
+   const release=(source:'keyboard'|number,time:number)=>{
+     const result=clutch.release(source,time);
+     if(result===undefined)return;
+     clear();callbacks.current.onHold(false);
+     if(result==='early'){
+       setStatus('抢跑 · 按住重试');callbacks.current.onFault();return;
+     }
+     active=false;engine.launch(result);callbacks.current.onLaunch(result);
+   };
+   const down=(e:KeyboardEvent)=>{
+     if(e.code!=='Space'||e.isComposing||e.altKey||e.ctrlKey||e.metaKey)return;
+     if(e.target instanceof HTMLElement&&(e.target.matches('input,select,textarea')||e.target.isContentEditable))return;
      e.preventDefault();
-     if(!e.repeat)attempt(e.timeStamp);
+     if(!e.repeat)hold('keyboard');
    };
-   press.current=attempt;
-   engine.onStartFrame=update;
-   window.addEventListener('keydown',keydown,true);
-   window.addEventListener('blur',interrupt);
-   document.addEventListener('visibilitychange',interrupt);
+   const up=(e:KeyboardEvent)=>{
+     if(e.code!=='Space'||!clutch.sequence)return;
+     e.preventDefault();release('keyboard',e.timeStamp);
+   };
+   const button=input.current!;
+   const press=(e:PointerEvent)=>{
+     if(!e.isPrimary||e.button!==0||clutch.sequence)return;
+     e.preventDefault();button.setPointerCapture(e.pointerId);hold(e.pointerId);
+   };
+   const lift=(e:PointerEvent)=>release(e.pointerId,e.timeStamp);
+   button.addEventListener('pointerdown',press);
+   button.addEventListener('pointerup',lift);
+   button.addEventListener('lostpointercapture',cancel);
+   button.addEventListener('pointercancel',cancel);
+   window.addEventListener('keydown',down,true);
+   window.addEventListener('keyup',up,true);
+   window.addEventListener('blur',cancel);
+   document.addEventListener('visibilitychange',cancel);
    return ()=>{
-     stop();
-     window.removeEventListener('keydown',keydown,true);
-     window.removeEventListener('blur',interrupt);
-     document.removeEventListener('visibilitychange',interrupt);
+     active=false;clear();
+     button.removeEventListener('pointerdown',press);
+     button.removeEventListener('pointerup',lift);
+     button.removeEventListener('lostpointercapture',cancel);
+     button.removeEventListener('pointercancel',cancel);
+     window.removeEventListener('keydown',down,true);
+     window.removeEventListener('keyup',up,true);
+     window.removeEventListener('blur',cancel);
+     document.removeEventListener('visibilitychange',cancel);
    };
- },[engine,fault]);
- if(fault)return <button className="start-action retry" onClick={()=>setFault('')} aria-live="assertive">{fault} · 重试</button>;
- return <button className="start-action" aria-keyshortcuts="Space" title="红灯全灭后起步"
-   onPointerDown={e=>{
-     if(e.isPrimary && e.button===0){e.preventDefault();press.current(e.timeStamp);}
-   }} onClick={e=>{if(e.detail===0)press.current(e.timeStamp);}}>起步</button>;
+ },[engine,clutch]);
+ return <button ref={input} className="start-action" aria-live="polite" aria-keyshortcuts="Space"
+   aria-pressed={!!clutch.sequence} title="按住空格或此按钮，红灯全灭后松开。起步后系统接管。">{status}</button>;
 }

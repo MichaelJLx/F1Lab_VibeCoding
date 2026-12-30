@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import type {CircuitTrack} from '../../tracks/CircuitTrack';
 
 // Two instanced passes for ten lamps. The red bank shares one step signal;
@@ -23,10 +24,11 @@ function signalLenses(lit:{value:number},sun:T.Vector3){
      eye=normalize((cameraPosition-point.xyz)*mat3(local));
      powered=step(column+.5,lit)*smoothstep(.25,.88,-eye.z);
      lens=position.xy/.214;
-     gl_Position=projectionMatrix*viewMatrix*point;
+     vec4 mvPosition=modelViewMatrix*(instanceMatrix*vec4(position,1.));
+     gl_Position=projectionMatrix*mvPosition;
    }`;
  const lenses=new T.InstancedMesh(dome,new T.ShaderMaterial({
-   toneMapped:false,uniforms:{lit,sun:{value:sun}},vertexShader,
+   toneMapped:false,polygonOffset:true,polygonOffsetUnits:-1,uniforms:{lit,sun:{value:sun}},vertexShader,
    fragmentShader:`
      uniform vec3 sun;
      uniform mat4 modelMatrix;
@@ -92,6 +94,14 @@ function signalLenses(lit:{value:number},sun:T.Vector3){
 
 // The pole driver needs a sightline below the Halo and clear of its centre post.
 export const gantryLead=19;
+// Derive the level beam, supports and lamp frame from the same road sample.
+// Positive offsets follow the lamp frame's local X axis.
+export function gantryFrame(track:CircuitTrack,station:number){
+ const position=track.point(station);
+ const out=track.point(station,1).sub(position).setY(0).normalize();
+ return {position,out,yaw:Math.atan2(-out.z,out.x)};
+}
+
 export class StartGantry {
  readonly centre=new T.Vector3();
  private lit={value:0};
@@ -103,17 +113,21 @@ export class StartGantry {
    // The surrounding buildings include the start bridge on every circuit.
    const station=track.layout.grid.s+gantryLead;
    const offset=-Math.sign(track.gridOffset())*1.85;
-   const root=new T.Group(),pose=track.pose(station);
+   const root=new T.Group(),pose=gantryFrame(track,station);
    root.name='Start gantry';
    root.position.copy(pose.position);
-   this.centre.copy(track.point(station,offset));this.centre.y=pose.position.y+5.47;
-   root.rotation.y=Math.atan2(pose.forward.x,pose.forward.z);
+   this.centre.copy(pose.position).addScaledVector(pose.out,offset);this.centre.y+=5.47;
+   root.rotation.y=pose.yaw;
    const boxes:number[][]=[];
    const matrix=new T.Matrix4(),box=new T.BoxGeometry();
    const metal=new T.MeshStandardMaterial({color:0x14181c,roughness:.56,side:T.DoubleSide});
-   const hoods=new T.InstancedMesh(
-     new T.CylinderGeometry(.235,.234,.19,32,1,true,-Math.PI/2,Math.PI),metal,10);
-   const bezels=new T.InstancedMesh(new T.TorusGeometry(.224,.014,6,40),metal,10);
+   // A recessed barrel joins the projecting lens to the case. Batch the
+   // rim and shade with it so each lamp has one rigid depth reference.
+   const housings=new T.InstancedMesh(mergeGeometries([
+     new T.CylinderGeometry(.235,.234,.23,32,1,true,-Math.PI/2,Math.PI).rotateX(-Math.PI/2).translate(0,0,-.115),
+     new T.CylinderGeometry(.224,.224,.052,40,1,true).rotateX(-Math.PI/2).translate(0,0,-.026),
+     new T.TorusGeometry(.224,.014,6,40).translate(0,0,-.052)
+   ]),metal,10);
    boxes.push([offset,5.83,.19,6.32,.12,.12],[offset,5.18,.19,6.32,.12,.12]);
    for(let j=0;j<5;j++){
      // Local +X is on the driver's left when facing +Z.
@@ -121,14 +135,13 @@ export class StartGantry {
      boxes.push([x,5.47,0,.68,1.16,.39],[x,5.99,.1,.15,.35,.17]);
      for(let k=0;k<2;k++){
        const y=5.21+k*.52;
-       lenses.setMatrixAt(j*2+k,matrix.makeTranslation(x,y,-.202));
-       glow.setMatrixAt(j*2+k,matrix.makeTranslation(x,y,-.26));
-       bezels.setMatrixAt(j*2+k,matrix.makeTranslation(x,y,-.207));
-       hoods.setMatrixAt(j*2+k,matrix.makeRotationX(-Math.PI/2).setPosition(x,y,-.29));
+       lenses.setMatrixAt(j*2+k,matrix.makeTranslation(x,y,-.242));
+       glow.setMatrixAt(j*2+k,matrix.makeTranslation(x,y,-.305));
+       housings.setMatrixAt(j*2+k,matrix.makeTranslation(x,y,-.195));
      }
    }
    const panels=new T.InstancedMesh(box,new T.ShaderMaterial({
-     toneMapped:false,uniforms:{flash:this.blue},
+     toneMapped:false,polygonOffset:true,polygonOffsetUnits:-1,uniforms:{flash:this.blue},
      vertexShader:`
        varying vec2 cell;
        void main(){
@@ -150,11 +163,11 @@ export class StartGantry {
    for(let i=0;i<2;i++){
      const x=offset+(i?2.83:-2.83);
      boxes.push([x,5.56,0,.95,1,.34]);
-     panels.setMatrixAt(i,matrix.makeScale(.8,.82,.05).setPosition(x,5.56,-.18));
+     panels.setMatrixAt(i,matrix.makeScale(.8,.82,.09).setPosition(x,5.56,-.19));
    }
    const frame=new T.InstancedMesh(box,metal,boxes.length);
    boxes.forEach(([x,y,z,w,h,d],i)=>frame.setMatrixAt(i,matrix.makeScale(w,h,d).setPosition(x,y,z)));
-   root.add(frame,hoods,bezels,lenses,glow,panels);
+   root.add(frame,housings,lenses,glow,panels);
    track.markings.add(root);
  }
  set(reds:number,blue:boolean){

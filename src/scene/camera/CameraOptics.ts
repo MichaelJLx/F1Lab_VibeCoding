@@ -1,4 +1,8 @@
 import * as T from 'three';
+import {WetBlur} from './WetBlur';
+import {LensFrame,type RainFrame} from '../effects/RainFrame';
+import {LensRain,visorGeometry} from './LensRain';
+import {wetNoise,wetOptics} from './WetOptics';
 import {CameraMotion} from './CameraMotion';
 
 // A stable mask in visor space. R: wipe scratches, G: grit, B: oily film.
@@ -55,6 +59,7 @@ function visorWear(){
 // colour buffer, so MSAA, transparency and custom emissive materials stay intact.
 export class CameraOptics {
  readonly motion=new CameraMotion();
+ prepareTrack(){this.motion.surfaces.prepare(this.material.uniforms.noiseMap.value??=wetNoise());}
  private buffer?:T.FramebufferTexture;
  private size=new T.Vector2();
  private viewport=new T.Vector4();
@@ -74,10 +79,14 @@ export class CameraOptics {
  private material=new T.ShaderMaterial({
    uniforms:{
      frame:{value:null as T.FramebufferTexture|null},
+     rain:this.motion.rain,film:{value:0},
+     wetLights:{value:null as T.Texture|null},softFrame:{value:null as T.Texture|null},residue:{value:null as T.Texture|null},waterField:{value:null as T.Texture|null},noiseMap:{value:null as T.DataTexture|null},
+     upEye:{value:new T.Vector3()},carEye:{value:new T.Vector3()},
+     sensorTime:{value:0},
      moving:this.motion.enabled,travel:{value:this.motion.translation},turn:{value:this.motion.rotation},
      streakLimit:this.motion.streakLimit,
      wear:{value:null as T.CanvasTexture|null},
-     visor:{value:false},onboard:{value:false},sunView:{value:new T.Vector3()},
+     shieldLight:{value:-1},visor:{value:false},onboard:{value:false},sunView:{value:new T.Vector3()},
      rayScale:{value:new T.Vector2()},rayOffset:{value:new T.Vector2()}
    },
    depthTest:false,depthWrite:false,toneMapped:false,
@@ -88,6 +97,8 @@ export class CameraOptics {
        gl_Position=vec4(p,0.,1.);
      }`,
    fragmentShader:`
+     #include <common>
+     uniform float sensorTime,shieldLight;
      varying vec2 p;
      uniform sampler2D frame,wear;
      uniform bool visor,onboard;
@@ -96,8 +107,10 @@ export class CameraOptics {
      uniform vec3 travel,turn;
      uniform vec3 sunView;
      uniform vec2 rayScale,rayOffset;
+     ${visorGeometry}
+     ${wetOptics}
      vec3 expose(vec2 uv,vec4 centre){
-       float depthCode=1.-centre.a;
+       float depthCode=motionDepth(centre.a);
        if(!moving || depthCode<.004)return centre.rgb;
        // Perspective flow: translation scales with inverse depth. Panning
        // changes the ray even for distant objects and during a sideways look.
@@ -128,7 +141,7 @@ export class CameraOptics {
          vec4 b=texture2D(frame,uv+offset);
          // The car and cockpit write no motion depth. Reject silhouettes
          // across both ends of the exposure, including the halo and wheels.
-         vec2 gap=abs(vec2(a.a,b.a)-centre.a)/depthCode;
+         vec2 gap=abs(vec2(motionDepth(a.a),motionDepth(b.a))-depthCode)/depthCode;
          vec2 weights=(1.-smoothstep(vec2(.15),vec2(.48),gap))*(1.-.22*t*t);
          sum+=a.rgb*weights.x+b.rgb*weights.y;
          total+=weights.x+weights.y;
@@ -145,13 +158,16 @@ export class CameraOptics {
        float r2=dot(p,p);
        vec2 uv=.5+.5*p;
        float reflectance=0.;
+       vec3 hit=vec3(0.),inside=vec3(0.);
        if(visor){
          // The inner face wraps around the eye. Across the thin, locally parallel
          // faces the emerging ray is parallel to the incident ray. Retain only
          // its small lateral offset, not the angle inside the polycarbonate.
          vec2 slope=(p+rayOffset)*rayScale;
          vec3 ray=normalize(vec3(slope,-1.));
-         vec3 inward=normalize(vec3(-slope*vec2(.86,.24),1.));
+         vec3 inward;
+         hit=lensPoint(slope,true,inward);
+         inside=inward;
          vec3 glass=refract(ray,inward,1./1.586);
          float cosInside=max(.01,dot(-glass,inward));
          // Approximate depth for a colour-only pass: 2.5 mm shield, 3 m plane.
@@ -162,7 +178,8 @@ export class CameraOptics {
        }else if(onboard){
          uv-=.005*p*r2;
        }
-       vec3 c=expose(uv,texture2D(frame,uv));
+       vec4 centre=texture2D(frame,uv);
+       vec3 c=wetSurface(uv,centre,expose(uv,centre));
        // Soft shoulder, slightly cooler shadows and gradual optical falloff.
        float luma=dot(c,vec3(.2126,.7152,.0722));
        c+=.095*c*(1.-c)*(2.*c-1.);
@@ -187,13 +204,22 @@ export class CameraOptics {
                          +bright(uv+vec2(radius.x,-radius.y))
                          +bright(uv+vec2(-radius.x,radius.y)));
          vec3 ray=normalize(vec3((p+rayOffset)*rayScale,-1.));
-         float incidence=max(dot(ray,sunView),0.);
+         float incidence=max(dot(ray,sunView),0.)*(1.-rain);
          float sun=pow(incidence,12.)*smoothstep(.26,.88,luma);
          float periphery=smoothstep(.045,.74,r2);
          // Keep grit round on wide and narrow screens. The residue stays fixed
          // to the visor while the reflected light changes with head movement.
          float aspect=rayScale.x/(2.*rayScale.y);
          vec2 maskUV=.5+.5*p*min(vec2(1.),vec2(aspect,1./aspect));
+         // Arc length on the same curved sheet that carries the water.
+         // Anchoring dirt here keeps its scale independent of the display.
+         bool wrap=shieldLight>=0.;
+         if(wrap){
+           vec2 arc=hit.xy*(1.+vec2(12.33,.92)*hit.xy*hit.xy);
+           maskUV=clamp(.5+arc/vec2(.312,.156),.001,.999);
+           incidence*=mix(.66,1.,shieldLight);
+           sun*=shieldLight;
+         }
          vec3 marks=texture2D(wear,maskUV).rgb*mix(.32,1.,periphery);
          float grazingLight=pow(incidence,4.)*(.35+.65*luma);
          vec3 glint=vec3(.25+.44*grazingLight)+spread*.34;
@@ -203,15 +229,99 @@ export class CameraOptics {
          c-=marks.b*c*.085;
          c*=1.-.065*smoothstep(.86,1.,abs(p.x));
          c*=1.-.22*smoothstep(.79,.94,edge);
+         if(wrap){
+           // Secondary reflection on the rear face. Only broad patches
+           // of sky and warm cockpit light survive the near-focus blur.
+           vec3 bounce=reflect(ray,inside);
+           float arc=smoothstep(.08,.9,abs(bounce.x));
+           float daylight=smoothstep(-.12,.72,bounce.y);
+           vec3 bounceTint=mix(vec3(.19,.155,.14),vec3(.61,.74,.82),daylight);
+           float sheen=reflectance*(.27+arc*.88+.53*side);
+           c=mix(c*vec3(.981,.998,.995),bounceTint,sheen);
+           // Rolled tear-off edges. Two displaced, defocused highlights
+           // catch light under the brow, well away from the sight line.
+           float band=edge+(brow>cheek?-.057:.025)*x2-.009*p.x;
+           float across=abs(band-.856);
+           float blur=max(.004,fwidth(band)*1.35);
+           float lip=1.-smoothstep(.002,.006+blur,across);
+           float inner=1.-smoothstep(.0,.004+blur,abs(band-.832));
+           float shadow=1.-smoothstep(.0,.022,abs(band-.869));
+           float sideGlint=smoothstep(.05,.95,abs(p.x));
+           float litArc=max(0.,dot(normalize(inside+ray*.36),-sunView));
+           float light=.20+.24*side+.28*sideGlint+.46*shieldLight*litArc;
+           light*=mix(.62,1.,smoothstep(.09,.67,luma));
+           c*=1.-.24*shadow;
+           c+=(1.-c)*vec3(.67,.85,.93)*light*(.24*lip+.07*inner+.029*smoothstep(.76,.86,band));
+           // Light collected by fine wipe scratches and dry specks is
+           // directional. Keep bright points out of the dark cockpit.
+           vec2 slope=dot(sunView,inside)*inside.xy-sunView.xy;
+           float flash=pow(max(0.,1.-dot(slope,slope)),6.)*shieldLight*smoothstep(.0,.52,incidence);
+           float gleam=marks.r*(.04+.51*flash+.12*side)+marks.b*(.045+.11*flash);
+           c+=(1.-c)*vec3(1.,.93,.78)*gleam*(.38+.62*luma)*(1.-.54*rain);
+           c*=1.-marks.g*(.27+.14*periphery);
+         }
+         if(rain>0.)c=lensWater(uv,c);
          float seam=1.-smoothstep(.0,.032,abs(edge-.968));
          vec3 lining=vec3(.036,.041,.049)+vec3(.03,.035,.04)*seam;
          c=mix(c,lining,smoothstep(.878,.956,edge));
        }
+       if(onboard&&rain>0.)c=lensWater(uv,c);
+       if(rain>0.){
+         // FilmPass-style monochromatic grain at display resolution, after
+         // refraction. Follow simulation time so pausing freezes the sensor.
+         float grey=dot(c,vec3(.2126,.7152,.0722));
+         float grain=rand(uv+fract(floor(sensorTime*48.)*.618034))-.5;
+         c=mix(c,vec3(grey),rain*.06);
+         c+=rain*grey*(1.-grey)*(.22*(grey-.43)+grain*.076);
+       }
        gl_FragColor=vec4(c,1.);
      }`
  });
+ private car?:T.Group;
+ private blur?:WetBlur;
+ private drops?:LensRain;
+ private weatherFrame?:RainFrame;
+ private lensFrame=new LensFrame();
+ private air=0;
+ private dt=0;
+ private incoming=0;
+ private lensMode='';
+ weather(car:T.Group|undefined,rain:number,dt:number,frame:RainFrame,exposed=true,water=rain){
+   this.car=car;
+   this.motion.rain.value=rain;
+   this.dt=dt;
+   const sensor=this.material.uniforms.sensorTime;
+   sensor.value=(sensor.value+dt)%64;
+   this.weatherFrame=frame;
+   this.air=Math.min(frame.air.length()/72,1.25);
+   this.incoming=exposed?rain:0;
+   this.motion.surfaces.update(dt,rain>0?water:0,this.incoming,frame.wind);
+   const film=this.material.uniforms.film;
+   // Intercepted flux increases with speed, drainage continues under cover.
+   const target=this.incoming*(.14+.87*Math.min(1,this.air));
+   film.value=rain?T.MathUtils.damp(film.value,target,target>film.value?2.6:.65+this.air,dt):0;
+ }
+ resetWeather(){this.lensMode='';this.material.uniforms.film.value=0;}
+ private wetFrame(renderer:T.WebGLRenderer,camera:T.PerspectiveCamera,mode:string){
+   const u=this.material.uniforms;
+   if(!u.rain.value){this.lensMode='';return;}
+   this.blur??=new WetBlur();
+   const onLens=mode==='helmet'||mode==='onboard';
+   u.softFrame.value=this.blur.render(renderer,this.buffer!,this.size,onLens);
+   if(onLens){
+     u.wetLights.value=this.blur.highlights;
+     this.drops??=new LensRain(renderer);
+     const helmet=mode==='helmet',cut=mode!==this.lensMode;
+     if(cut)this.drops.reset();
+     this.lensFrame.update(this.weatherFrame!,camera,helmet,this.dt,cut);
+     u.waterField.value=this.drops.update(renderer,this.size,this.dt,this.incoming,this.lensFrame,helmet,u.rayScale.value,u.rayOffset.value);
+     u.residue.value=this.drops.residue;
+     this.dt=0;
+   }
+   this.lensMode=mode;
+ }
  private quad=new T.Mesh(new T.PlaneGeometry(2,2),this.material);
- render(renderer:T.WebGLRenderer,camera:T.PerspectiveCamera,sun:T.Vector3,mode:string){
+ render(renderer:T.WebGLRenderer,camera:T.PerspectiveCamera,sun:T.Vector3,mode:string,shieldLight=-1){
    const {x:w,y:h}=this.size;
    if(!w || !h)return;
    const u=this.material.uniforms;
@@ -221,7 +331,14 @@ export class CameraOptics {
      this.buffer.minFilter=this.buffer.magFilter=T.LinearFilter;
      u.frame.value=this.buffer;
    }
+   if(u.rain.value>0){
+     const up=u.upEye.value.set(0,1,0);
+     if(this.car)up.applyQuaternion(this.car.quaternion);
+     up.transformDirection(camera.matrixWorldInverse);
+     if(this.car)u.carEye.value.copy(this.car.position).applyMatrix4(camera.matrixWorldInverse);
+   }
    u.visor.value=mode==='helmet';
+   u.shieldLight.value=shieldLight;
    if(u.visor.value)u.wear.value??=visorWear();
    u.onboard.value=mode==='onboard';
    u.sunView.value.copy(sun).transformDirection(camera.matrixWorldInverse);
@@ -230,9 +347,13 @@ export class CameraOptics {
    u.rayOffset.value.set(projection[8],projection[9]);
    renderer.copyFramebufferToTexture(this.buffer);
    if(this.reduced)renderer.setViewport(this.viewport);
+   this.wetFrame(renderer,camera,mode);
    renderer.render(this.quad,this.screen);
  }
  dispose(){
+   this.motion.surfaces.dispose();
+   this.blur?.dispose();this.drops?.dispose();
+   this.material.uniforms.noiseMap.value?.dispose();
    this.material.uniforms.wear.value?.dispose();
    this.buffer?.dispose();
    this.quad.geometry.dispose();

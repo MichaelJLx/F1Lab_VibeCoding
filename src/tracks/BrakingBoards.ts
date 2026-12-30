@@ -1,3 +1,4 @@
+import {SurfaceMaterial} from './SurfaceMaterial';
 import * as T from 'three';
 import type {CircuitTrack} from './CircuitTrack';
 
@@ -109,23 +110,30 @@ function boardFace({kind,label,width,height}:Board){
  }
  ctx.fillText(label,w/2,85,w-32);
  const map=new T.CanvasTexture(canvas);map.colorSpace=T.SRGBColorSpace;
- return new T.MeshBasicMaterial({map});
+ map.anisotropy=4;
+ return new SurfaceMaterial('board',{map,roughness:.57,envMapIntensity:.32});
 }
 
 export function addTrackBoards(track:CircuitTrack){
  const boards=boardLocations(track);
- const faces=new Map<string,T.MeshBasicMaterial>(),plane=new T.PlaneGeometry(1,1);
- // Only the printed faces need individual UVs.
- const blocks=new T.InstancedMesh(new T.BoxGeometry(),new T.MeshStandardMaterial({roughness:.94}),2*boards.length);
+ const faces=new Map<string,SurfaceMaterial>(),plane=new T.PlaneGeometry(1,1);
+ // The print is the front face, including after the sign folds. Omit
+ // +Z from the foam, and point that opening down for the buried sills.
+ const foam=new T.BoxGeometry(),normal=foam.getAttribute('normal');
+ foam.setIndex(Array.from(foam.index!.array).filter(i=>normal.getZ(i)<.5));
+ foam.clearGroups();
+ const blocks=new T.InstancedMesh(foam,new SurfaceMaterial('foam',{roughness:.94}),2*boards.length);
  const transform=new T.Object3D();
  boards.forEach((board,i)=>{
    const {base,forward,width,height,label,kind}=board;
-   transform.rotation.y=Math.atan2(-forward.x,-forward.z);
+   const yaw=Math.atan2(-forward.x,-forward.z);
+   transform.rotation.set(Math.PI/2,yaw,0,'YXZ');
    // Keep the sill under the sign. Extending it to the asphalt crosses
    // raised kerbs and produces a floating ledge over a sloping verge.
    transform.position.copy(base);transform.position.y-=.35;
-   transform.scale.set(width+.08,.68,.5);
+   transform.scale.set(width+.08,.5,.68);
    transform.updateMatrix();blocks.setMatrixAt(i*2,transform.matrix);blocks.setColorAt(i*2,new T.Color(0x505351));
+   transform.rotation.x=0;
    transform.position.copy(base);transform.position.y+=height/2-.02;
    transform.scale.set(width,height,.36);
    transform.updateMatrix();blocks.setMatrixAt(i*2+1,transform.matrix);
@@ -134,7 +142,7 @@ export function addTrackBoards(track:CircuitTrack){
    if(!faces.has(key))faces.set(key,boardFace(board));
    const face=new T.Mesh(plane,faces.get(key));
    face.name=kind+' '+label;
-   face.position.copy(transform.position).addScaledVector(forward,-.182);
+   face.position.copy(transform.position).addScaledVector(forward,-.18);
    face.quaternion.copy(transform.quaternion);face.scale.set(width,height,1);
    track.signs.add(face);
    const across=new T.Vector3(forward.z,0,-forward.x).multiplyScalar(width/2);
@@ -150,7 +158,7 @@ export function addTrackBoards(track:CircuitTrack){
          face.position.y+=.015;
          const flat=new T.Matrix4().compose(face.position,face.quaternion,new T.Vector3(width,height,.05));
          blocks.setMatrixAt(i*2+1,flat);
-         face.position.y+=.026;
+         face.position.y+=.025;
        }
        blocks.instanceMatrix.needsUpdate=true;
      });

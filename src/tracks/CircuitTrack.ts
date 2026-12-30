@@ -1,3 +1,4 @@
+import {SurfaceMaterial} from './SurfaceMaterial';
 import {TrackBarriers} from './TrackBarriers';
 import {RoadSpline} from './RoadSpline';
 import {drivingProfile} from './DrivingProfile';
@@ -61,7 +62,7 @@ export class CircuitTrack {
  const stripeLength=layout.kerbStripeLength,palette=layout.trackside.kerbColors;
  for(const band of bands){stations.add(band.start);stations.add(band.end);for(const s of band.stations)stations.add(s);}
  this.curbBands=bands;
- const uv:number[]=[];
+ const uv:number[]=[],kerbUV:number[]=[];
  const ordered=[...stations].sort((a,b)=>a-b);
  const kerbTops:T.Vector3[][]=[];
  const rows=ordered.map(s=>{
@@ -100,6 +101,8 @@ export class CircuitTrack {
      for(const [k,v] of [innerA,outerA,innerB,outerB,innerA,innerB,outerA,outerB].entries()){
        curbVertices.push(v.x,v.y+([band.innerHeight*ta,band.outerHeight*ta,band.innerHeight*tb,band.outerHeight*tb,0,0,0,0][k]),v.z);
        curbColors.push(color.r,color.g,color.b);
+       const row=k%4<2?a:b;
+       kerbUV.push(row.s,k%2?kerbWidth(band,row.s):0);
      }
      // Close the raised inner lip down to the shared edge, including at grazing angles.
      const faces=[0,2,1,1,2,3,4,5,0,0,5,2,1,3,6,6,3,7,4,6,5,5,6,7];
@@ -121,7 +124,7 @@ export class CircuitTrack {
  asphalt.wrapS=asphalt.wrapT=T.RepeatWrapping;
  asphalt.generateMipmaps=true;asphalt.minFilter=T.LinearMipmapLinearFilter;
  asphalt.magFilter=T.LinearFilter;asphalt.needsUpdate=true;
- this.road=new T.Mesh(geom,new T.MeshStandardMaterial({map:asphalt,bumpMap:asphalt,bumpScale:.0008,envMapIntensity:.08,color:0x666767,roughness:1,metalness:0,side:T.DoubleSide,forceSinglePass:true}));this.road.name='Circuit road';this.group.add(this.road);
+ this.road=new T.Mesh(geom,new SurfaceMaterial('road',{map:asphalt,bumpMap:asphalt,bumpScale:.0008,envMapIntensity:.08,color:0x666767,roughness:1,metalness:0,side:T.DoubleSide,forceSinglePass:true}));this.road.name='Circuit road';this.group.add(this.road);
  {
    for(let i=1;i<rows.length;i++){const a=rows[i-1],b=rows[i],junction=!(a.s>this.pit.exit+20&&b.s<this.length+this.pit.entry-20);this.surface.addFace(a.left,b.left,a.right,'asphalt',junction);this.surface.addFace(a.right,b.left,b.right,'asphalt',junction);}
    const lane=this.pit.surface(this.road.material as T.Material,junctionGrade(rows,this.pit.entry,this.pit.exit));
@@ -133,7 +136,7 @@ export class CircuitTrack {
  }
  const edgeGeom=new T.BufferGeometry().setFromPoints(lines);this.edges=new T.LineSegments(edgeGeom,new T.LineBasicMaterial({color:0xaaa899,transparent:true,opacity:.45}));this.group.add(this.edges);
 
- const cg=new T.BufferGeometry();cg.setAttribute('position',new T.Float32BufferAttribute(curbVertices,3));cg.setAttribute('color',new T.Float32BufferAttribute(curbColors,3));cg.setIndex(curbIndices);cg.computeVertexNormals();this.curbs=new T.Mesh(cg,new T.MeshStandardMaterial({vertexColors:true,roughness:.96,envMapIntensity:.14,side:T.DoubleSide}));this.group.add(this.curbs,this.markings);this.markings.add(this.signs);
+ const cg=new T.BufferGeometry();cg.setAttribute('position',new T.Float32BufferAttribute(curbVertices,3));cg.setAttribute('color',new T.Float32BufferAttribute(curbColors,3));cg.setAttribute('uv',new T.Float32BufferAttribute(kerbUV,2));cg.setIndex(curbIndices);cg.computeVertexNormals();this.curbs=new T.Mesh(cg,new SurfaceMaterial('kerb',{vertexColors:true,roughness:.96,envMapIntensity:.14,side:T.DoubleSide}));this.group.add(this.curbs,this.markings);this.markings.add(this.signs);
  // Painted strips have physical width, so they foreshorten with the road.
  const paint:number[]=[],colors:number[]=[];
  const stripe=(back:number,front:number,right:number,left:number,color:T.Color)=>{
@@ -156,7 +159,8 @@ export class CircuitTrack {
  const painted=new T.BufferGeometry();
  painted.setAttribute('position',new T.Float32BufferAttribute(paint,3));
  painted.setAttribute('color',new T.Float32BufferAttribute(colors,3));
- this.markings.add(new T.Mesh(painted,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
+ painted.computeVertexNormals();
+ this.markings.add(new T.Mesh(painted,new SurfaceMaterial('paint',{vertexColors:true,side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1})));
  if(signage)addTrackBoards(this);
  this.group.name=layout.name;
  }

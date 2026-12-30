@@ -1,5 +1,7 @@
-import {BufferAttribute,BufferGeometry,Color,MathUtils,ShapeUtils,Vector2,Vector3} from 'three';
+import {wallFinish,vergeFinish} from '../../tracks/SurfaceMaterial';
+import {BufferAttribute,BufferGeometry,Color,Line3,MathUtils,ShapeUtils,Vector2,Vector3} from 'three';
 import {junctionGrade,TrackSurface} from '../../tracks/TrackSurface';
+import {woodland,treeFootprints,type Bank} from './SpaWoodland';
 import {roadside} from './Roadside';
 import {clipVerge,roadCuts} from './RoadCut';
 import type {Route,Landscape,SurfaceBatch} from './Landscape';
@@ -7,13 +9,34 @@ import type {Route,Landscape,SurfaceBatch} from './Landscape';
 class Surface {
  cover?:TrackSurface;
  apron?:TrackSurface;
- constructor(private cuts?:ReturnType<typeof roadCuts>){}
+ private finishes?:number[];
+ private gaps?:number[];
+ panelFoot?:Line3;
+ runoffEdge?:Line3;
+ apronStation=0;
+ readonly apronAxis=new Line3();
+ finish=0;
+ constructor(private cuts?:ReturnType<typeof roadCuts>,tagged=false){
+   if(tagged)this.finishes=[];
+   if(cuts)this.gaps=[];
+ }
  positions:number[]=[];colors:number[]=[];uv:number[]=[];indices:number[]=[];
  vertex(v:Vector3,color:number,u:number,t:number,brightness=1){
    this.positions.push(v.x,v.y,v.z);
    tint.setHex(color).multiplyScalar(brightness);
    this.colors.push(Math.min(255,Math.round(tint.r*255)),Math.min(255,Math.round(tint.g*255)),Math.min(255,Math.round(tint.b*255)));
-   this.uv.push(u,t);
+   if(this.finish===vergeFinish.apron && this.cuts){
+     // Align slab joints with the pit lane, including curved pit aprons.
+     const f=this.apronAxis.closestPointToPointParameter(v,false);
+     u=this.apronStation+f;
+     t=this.apronAxis.at(f,closest).distanceTo(v);
+   }
+   this.uv.push(u,t);this.finishes?.push(this.finish);
+   // Distances on the clipped triangles interpolate in metres, so the
+   // darkening at the foot of the wall is independent of runoff width.
+   if(this.gaps)this.gaps.push(
+     this.panelFoot?this.panelFoot.closestPointToPoint(v,true,closest).distanceTo(v):100,
+     this.runoffEdge?this.runoffEdge.closestPointToPoint(v,true,closest).distanceTo(v):100);
  }
  quad(a:Vector3,b:Vector3,c:Vector3,d:Vector3,color:number,scale=4,shade=1){
    if(this.cuts){
@@ -34,14 +57,18 @@ class Surface {
  }
  // Local UVs keep construction joints and splash stains vertical even
  // when the wall changes heading or climbs a steep grade.
- panel(a:Vector3,b:Vector3,topA:Vector3,topB:Vector3,color:number){
-   const i=this.positions.length/3,repeat=Math.max(1,Math.round(a.distanceTo(b)/3.8));
-   this.vertex(a,color,0,0,.48);this.vertex(b,color,repeat,0,.48);
-   this.vertex(topA,color,0,1,.97);this.vertex(topB,color,repeat,1,.97);
+ panel(a:Vector3,b:Vector3,topA:Vector3,topB:Vector3,color:number,finish:number=wallFinish.concrete,start=0){
+   const i=this.positions.length/3,end=start+a.distanceTo(b);
+   this.finish=finish;
+   this.vertex(a,color,start,0,.67);this.vertex(b,color,end,0,.67);
+   this.vertex(topA,color,start,topA.y-a.y,.99);this.vertex(topB,color,end,topB.y-b.y,.99);
+   this.finish=wallFinish.back;
    this.indices.push(i,i+1,i+2,i+2,i+1,i+3);
  }
  pack(lit=true):SurfaceBatch{
    const batch:SurfaceBatch={positions:new Float32Array(this.positions),colors:new Uint8Array(this.colors),uv:new Float32Array(this.uv),indices:new Uint32Array(this.indices)};
+   if(this.gaps)batch.edgeDistances=new Float32Array(this.gaps);
+   if(this.finishes)batch.finish=new Uint8Array(this.finishes);
    if(lit){
      const geometry=new BufferGeometry();
      geometry.setAttribute('position',new BufferAttribute(batch.positions,3));
@@ -52,7 +79,7 @@ class Surface {
    return batch;
  }
 }
-const tint=new Color(),edge1=new Vector3(),edge2=new Vector3();
+const closest=new Vector3(),tint=new Color(),edge1=new Vector3(),edge2=new Vector3();
 const {smoothstep,lerp}=MathUtils;
 const lift=(p:Vector3,h:number)=>new Vector3(p.x,p.y+h,p.z);
 // One section per road node. The duplicate finish section closes the loop
@@ -81,19 +108,22 @@ function alignBarrier(point:Vector3,s:number,profile:Route['left']){
 const taperEnd=512,apronEnd=450;
 const asphalt=0x67686a,serviceRoad=0x797b7c;
 
-export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nodes,pit,length,entry,divider,pitWall,pitTunnel,pitRamp,left,right,halfWidth,garage,ground,relief,kerbColors,splitPaddock:split=false}:Route):Landscape{
+export function build({id,tunnel,stands=[],roadVertices,roadStations,pitVertices,kerbVertices,nodes,pit,length,entry,divider,pitWall,pitTunnel,pitRamp,left,right,halfWidth,garage,ground,relief,kerbColors,splitPaddock:split=false}:Route):Landscape{
  const cuts=roadCuts(roadVertices,pitVertices,kerbVertices);
- const terrain=new Surface(),verge=new Surface(cuts),wall=new Surface(),net=new Surface();
+ const terrain=new Surface(),verge=new Surface(cuts,true),wall=new Surface(undefined,true),net=new Surface();
  const barriers:number[]=[];
+ const panelFoot=new Line3(),runoffEdge=new Line3();
  const corridor=new TrackSurface();
  const openings:Vector3[][]=[];
  const fills:{a:Vector3;b:Vector3;c:Vector3;d:Vector3;color:number}[]=[];
  const skirts:{a:Vector3;b:Vector3;tipA:Vector3;tipB:Vector3;color:number}[]=[];
  const slopes:typeof skirts=[];
  const shoulders:Landscape['shoulders']=new Map();
- function shoulder(a:Vector3,b:Vector3,c:Vector3,d:Vector3,color:number,scale=4,grip=.94){
+ function shoulder(a:Vector3,b:Vector3,c:Vector3,d:Vector3,color:number,scale=4,grip=.94,finish:number=vergeFinish.paving){
    const start=verge.indices.length;
+   verge.finish=finish;
    verge.quad(a,b,c,d,color,scale);
+   verge.finish=vergeFinish.paving;
    if(start<verge.indices.length && cuts.withinReach(a,b))
      cuts.indexShoulder(shoulders,verge,start,grip);
  }
@@ -111,9 +141,12 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
  const turf=ground==='park'?near:0x77894b;
  // Effective dry grip relative to asphalt. The shared quads carry both
  // the surface type and the visual texture scale, independent of colour.
- const aggregate=[0xcbb99b,1.25,.53] as const;
- const materials=[[turf,3.2,.61],aggregate,[turf,3.2,.61],[0xd8c28f,2.7,.49],[asphalt,4,.94]];
+ const aggregate=[0xcbb99b,1.25,.53,vergeFinish.gravel] as const;
+ const grass=[turf,3.2,.61,vergeFinish.grass] as const;
+ const materials=[grass,aggregate,grass,[0xd8c28f,2.7,.49,vergeFinish.sand],[asphalt,4,.94,vergeFinish.paving]] as const;
  const clearings:Vector3[]=[];
+ const terrainContrast=split?1:ground==='park'?.71:ground==='dunes'?.44:.26;
+ const banks:Bank[]=[],roofs:Vector3[]=[];
  const path=nodes.map(p=>new Vector3().fromArray(p));
  const station=(i:number)=>i/n*length;
  const section=path.map((v,i)=>{
@@ -390,7 +423,7 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
      };
      for(let s=6542;s<6594;s+=4){
        const t=6652-(s-6542)*.7;
-       shoulder(inner(s),inner(s+4),inner(t),inner(t-2.8),turf,3.2,.61);
+       shoulder(inner(s),inner(s+4),inner(t),inner(t-2.8),...grass);
      }
    }
    if(rows[first].island){
@@ -452,16 +485,27 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
      shoulder(lift(a,-.02),lift(b,-.02),lift(next.p[3],-.02),lift(next.back,-.02),asphalt);
    }
    chord=0;
-   let wireU=0;
+   let wireU=0,wallU=0;
    for(let i=0;i<n;i++){
      const a=rows[i],b=rows[(i+1)%n],p=a.p,q=b.p;
 
+     const stand=stands.find(r=>r.side===side&&a.s>=r.start-12&&a.s<=r.end+12);
+     const covered=tunnel&&a.s>=tunnel[0]&&a.s<=tunnel[1];
+     if(covered&&side>0)roofs.push(path[i]);
+     if(stand?.covered)roofs.push(path[i].clone().addScaledVector(section[i].axis,side*(stand.offset+3)));
+     if(a.endurance)roofs.push(a.back);
+     const open=split?a.s>355&&a.s<6470:a.s>entry+pit.length+15&&a.s<length+entry-15;
+     if(open&&!stand&&!covered&&!deck[i]&&visiblePanels[i]&&!a.endurance&&!a.pitSide&&
+        !a.shared&&p[3].distanceToSquared(p[4])>(ground==='street'?36:100))banks.push({base:p[3],rim:p[4]});
+     if(visiblePanels[i]&&!p[3].equals(q[3]))verge.panelFoot=panelFoot.set(p[3],q[3]);
      const painted=split && (side>0 ? (a.s>945 && a.s<1248)||(a.s>6508 && a.s<6667) : a.s>1116 && a.s<1357);
      // Split only curved spans. Carry the correction through tapering bands,
      // fading to zero at their far edge so no new cracks reach the barrier.
      const end=b.s||length;
      let previous=p[0],layers=a.layers,strip=a.strip;
      const connect=(inner:Vector3,next:Vector3[],to?:Vector3[])=>{
+       if((!layers[0].equals(p[3])||!next[0].equals(q[3]))&&!layers[0].equals(next[0]))
+         verge.runoffEdge=runoffEdge.set(layers[0],next[0]);
        if(painted){
          const bands=[0xb93a35,0xc84035,0xf1e6ce,0xe5b737,0x414448];
          let u=previous,v=inner;
@@ -477,9 +521,10 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
        }else shoulder(previous,inner,layers[0],next[0],asphalt);
        for(let k=0;k<materials.length;k++){
          if(layers[k].equals(layers[k+1]) && next[k].equals(next[k+1]))continue;
-         const [colour,scale,grip]=materials[k];
-         shoulder(layers[k],next[k],layers[k+1],next[k+1],colour,scale,grip);
+         const [colour,scale,grip,finish]=materials[k];
+         shoulder(layers[k],next[k],layers[k+1],next[k+1],colour,scale,grip,finish);
        }
+       verge.runoffEdge=undefined;
        previous=inner;layers=next;strip=to;
      };
      const mid=(a.s+end)/2;
@@ -501,6 +546,7 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
        }
      }
      connect(q[0],b.layers,b.strip);
+     verge.panelFoot=undefined;
      if(deck[i] || deck[(i+1)%n]){
        const u=lift(a.back,-.35),v=lift(b.back,-.35);
        wall.quad(a.back,b.back,u,v,0x60666a);
@@ -552,6 +598,9 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
      const color=tyre?(split?(stripe?0xb92325:0xf2bd24):kerbColors[stripe]):a.kind==='concrete'?0xb1b3ad:0x8d9598;
      const h=tyre?1.28:1.03,hB=b.island||b.kind==='tyres'?1.28:1.03;
      const topA=lift(p[3],h),topB=lift(q[3],hB),rearA=lift(a.back,h),rearB=lift(b.back,hB);
+     const face=tyre?wallFinish.tyres:a.kind==='rail'?wallFinish.rail:wallFinish.concrete;
+     const back=tyre?wallFinish.cover:a.kind==='rail'?wallFinish.steel:wallFinish.back;
+     wall.finish=back;
      if(a.shared || b.shared){
        const lowA=a.back.clone().setY(a.shared?.lower??a.back.y),lowB=b.back.clone().setY(b.shared?.lower??b.back.y);
        const frontA=p[3].clone().setY(lowA.y),frontB=q[3].clone().setY(lowB.y);
@@ -562,19 +611,22 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
        barrier(p[3],q[3],a.back,b.back,Math.max(h,hB));
        wall.quad(a.back,b.back,rearA,rearB,color,1,.8);
      }
-     wall.panel(p[3],q[3],topA,topB,color);
+     wall.panel(p[3],q[3],topA,topB,color,face,wallU);
+     wallU+=p[3].distanceTo(q[3]);
+     wall.finish=back;
      wall.quad(topA,topB,rearA,rearB,color);
      if(!visiblePanels[(i+n-1)%n])wall.quad(p[3],a.back,topA,rearA,color);
      if(!visiblePanels[(i+1)%n]){
        wall.quad(q[3],b.back,topB,rearB,color);
+       wall.finish=wallFinish.steel;
        wall.quad(b.upright,b.post,lift(b.upright,b.height),lift(b.post,b.height),0x465054);
      }
-     if(!tyre&&a.kind==='rail')for(const y of [.28,.59,.91])
-       wall.quad(lift(p[3],y),lift(q[3],y),lift(p[3].clone().lerp(a.upright,-.24),y+.12),lift(q[3].clone().lerp(b.upright,-.24),y+.12),0xd6dadc);
+     wall.finish=wallFinish.back;
      // Continue the concrete parapet under the bridge, but stop the tall
      // fence clear of the soffit and the upper rail.
      if(upper.some(point=>point.y>p[3].y+4 && point.distanceToSquared(p[3])<14*14))continue;
      const height=a.height;
+     wall.finish=wallFinish.steel;
      wall.quad(a.upright,a.post,lift(a.upright,height),lift(a.post,height),0x465054);
      wall.quad(lift(a.post,height),lift(b.post,b.height),lift(a.post,height-.055),lift(b.post,b.height-.055),0x50595c);
      const base=net.positions.length/3,span=a.post.distanceTo(b.post);
@@ -585,6 +637,7 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
        const top=lerp(height,b.height,j/panels);
        wall.quad(u,v,lift(u,top),lift(v,top),0x465054);
      }
+     wall.finish=wallFinish.back;
      for(const [j,r] of [a,b].entries())for(const y of [.85,r.height])net.vertex(lift(r.post,y),0x414a4e,wireU+j*span*3.5,y*3.5);
      wireU=(wireU+span*3.5)%1;
      net.indices.push(base,base+1,base+2,base+2,base+1,base+3);
@@ -644,7 +697,13 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
    }
    for(let i=1;i<strip.length;i++){
      const a=strip[i-1],b=strip[i];
-     shoulder(a.inner,b.inner,a.outer,b.outer,a.apron?0x91918e:serviceRoad);
+     if(a.guard&&b.guard&&!a.foot.equals(b.foot))verge.panelFoot=panelFoot.set(a.foot,b.foot);
+     if(a.apron&&lane[i-1].distanceToSquared(lane[i])>1e-6){
+       verge.apronStation=i-1+entry;
+       verge.apronAxis.set(lane[i-1],lane[i]);
+       shoulder(a.inner,b.inner,a.outer,b.outer,0x91918e,4,.94,vergeFinish.apron);
+     }else shoulder(a.inner,b.inner,a.outer,b.outer,serviceRoad);
+     verge.panelFoot=undefined;
      const hard=a.apron || (split && (side>0 || i+entry>=-310));
      slopes.push({a:a.outer,b:b.outer,tipA:a.toe,tipB:b.toe,color:hard?serviceRoad:near});
      if(a.guard&&b.guard)panel(a,b,!strip[i-2]?.guard,!strip[i+1]?.guard);
@@ -707,7 +766,11 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
      y=lerp(y,dem-2.3,smoothstep(d,32,170));
    }else y+=smoothstep(d,22,260)*ridge+smoothstep(d,210,820)*86;
    heights[k]=Math.min(ceiling[k],y);
-   terrain.vertex(new Vector3(x,heights[k],z),d>75?far:near,x/15,z/15,.94+.07*field);
+   // Extend the variation into the hills in the same metre space as
+   // the near copses. Bake the broad changes of cover in vertex colours.
+   const forest=terrainContrast*smoothstep(d,44,125)*smoothstep(
+     .52+.25*Math.sin(x*.038)+.18*Math.sin(z*.061+x*.05)+.08*field,.28,.86);
+   terrain.vertex(new Vector3(x,heights[k],z),d>75?far:near,x/15,z/15,(.94+.07*field)*(1-.32*forest));
  }
  // Sample the actual diagonal of each terrain cell. Sink just the far end
  // below that surface, including pit cuttings on a steep cross slope.
@@ -727,7 +790,8 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
  // step, while snapping individual intersections creates thin spikes.
  verge.cover=undefined;
  for(const {a,b,tipA,tipB,color} of slopes){
-   shoulder(a,b,embed(tipA),embed(tipB),color,4,color===serviceRoad?.94:ground==='park'?.61:.55);
+   shoulder(a,b,embed(tipA),embed(tipB),color,4,color===serviceRoad?.94:ground==='park'?.61:.55,
+     color===serviceRoad||ground==='street'?vergeFinish.paving:ground==='park'?vergeFinish.grass:vergeFinish.sand);
  }
  // Keep the road cuts at full resolution. For distant hill patches retain
  // every perimeter vertex so adjacent levels share exactly the same seams.
@@ -749,11 +813,17 @@ export function build({id,roadVertices,roadStations,pitVertices,kerbVertices,nod
    }
  }
  const land=terrain.pack();
- return {terrain:land,foliage:roadside(ground,split,land,dist,size),verge:verge.pack(),wall:wall.pack(),net:net.pack(false),barriers:new Float32Array(barriers),shoulders};
+ for(let i=0;i<pit.length;i+=4){
+   const s=entry+i;
+   if(s>=garage.start&&s<=garage.end)roofs.push(new Vector3().fromArray(pit[i]));
+ }
+ const woods=woodland(banks,roofs,origin,p=>!!corridor.query(p)||cuts.withinReach(p,p,6),ground,split);
+ return {terrain:land,woodland:woods,foliage:treeFootprints(roadside(ground,split,land,dist,size)),verge:verge.pack(),wall:wall.pack(),net:net.pack(),barriers:new Float32Array(barriers),shoulders};
 }
 if(typeof self!=='undefined')self.onmessage=({data}:MessageEvent<Route>)=>{
  const result=build(data);
  const transfer:Transferable[]=[result.barriers.buffer];
- for(const mesh of [result.terrain,result.foliage,result.verge,result.wall,result.net])for(const a of Object.values(mesh))transfer.push(a.buffer);
+ transfer.push(result.woodland.shelter.buffer);
+ for(const mesh of [result.woodland.grove,result.terrain,result.foliage,result.verge,result.wall,result.net])for(const a of Object.values(mesh))transfer.push(a.buffer);
  self.postMessage(result,{transfer});
 };

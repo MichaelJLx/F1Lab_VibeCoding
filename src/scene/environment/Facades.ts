@@ -1,4 +1,6 @@
 import * as T from 'three';
+import {corner,type Span} from './BuildingStrip';
+import {SurfaceMaterial} from '../../tracks/SurfaceMaterial';
 import type {CircuitTrack} from '../../tracks/CircuitTrack';
 
 // Four reusable facade crops. Keep the light and the balcony shadows in
@@ -116,11 +118,10 @@ export class ServiceFronts{
  private positions:number[]=[];
  private uv:number[]=[];
  private indices:number[]=[];
- add(center:T.Vector3,out:T.Vector3,setback:number,span:number,bottom:number,height:number,glass:boolean){
+ add(span:Span,setback:number,bottom:number,height:number,glass:boolean){
    const first=this.positions.length/3;
-   const tangent=new T.Vector3(-out.z,0,out.x);
    for(const i of [0,1])for(const j of [0,1]){
-     const v=center.clone().addScaledVector(tangent,(i-.5)*span).addScaledVector(out,setback);
+     const v=corner(span[i],setback,0);
      this.positions.push(v.x,v.y+bottom+j*height,v.z);
      this.uv.push(.002+i*.996,(glass?.502:.002)+j*.496);
    }
@@ -158,7 +159,8 @@ export class ServiceFronts{
    geometry.setAttribute('position',new T.Float32BufferAttribute(this.positions,3));
    geometry.setAttribute('uv',new T.Float32BufferAttribute(this.uv,2));
    geometry.setIndex(this.indices);
-   const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({map:texture,side:T.DoubleSide}));
+   geometry.computeVertexNormals();
+   const mesh=new T.Mesh(geometry,new SurfaceMaterial('garage',{map:texture,side:T.DoubleSide,envMapIntensity:.42}));
    mesh.name='Garage fronts';
    return mesh;
  }

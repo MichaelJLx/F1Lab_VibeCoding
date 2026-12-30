@@ -1,5 +1,5 @@
 // FIA B5.7.1: one second between red groups. The starter chooses the hold.
-// The simulator samples 0.2–3.0 seconds independently for each attempt.
+// Practice timing: a fresh 100–3500 ms hold on every clutch engagement.
 export class StartSequence {
  private next=0;
  private readonly hold:number;
@@ -7,8 +7,8 @@ export class StartSequence {
  blue=false;
  lightsOutAt:number|undefined;
  constructor(private readonly start:number,random=Math.random){
-   this.next=start+5000;
-   this.hold=200+random()*2800;
+   this.next=start+1000;
+   this.hold=100+random()*3400;
  }
  frame(now:number){
    if(this.lightsOutAt!==undefined)return;
@@ -26,4 +26,24 @@ export class StartSequence {
  reaction(time:number){
    return this.lightsOutAt===undefined || time<this.lightsOutAt ? undefined : time-this.lightsOutAt;
  }
+}
+
+// The same input must stay engaged through lights-out. Key repeats and
+// a second pointer must never reset the random hold or release the clutch.
+export class StartClutch {
+ private owner?:'keyboard'|number;
+ sequence?:StartSequence;
+ hold(input:'keyboard'|number,time:number){
+   if(this.sequence)return false;
+   this.owner=input;
+   this.sequence=new StartSequence(time);
+   return true;
+ }
+ release(input:'keyboard'|number,time:number){
+   if(!this.sequence||input!==this.owner)return;
+   const reaction=this.sequence.reaction(time);
+   this.cancel();
+   return reaction??'early';
+ }
+ cancel(){this.owner=undefined;this.sequence=undefined;}
 }

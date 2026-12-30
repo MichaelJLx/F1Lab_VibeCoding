@@ -1,9 +1,11 @@
 // SI internally; displayed inflation and mean footprint pressure are gauge kPa.
-// Generic estimates for a dry slick; no supplier calibration.
+// Generic tread and carcass estimates; no supplier calibration.
 import {rollingCoefficient,tyreCompounds,tyreGrip,type TyreCompound} from './TyreCompound';
-const blanketTemperature=80;
-const inflationAt=(temperature:number)=>261.3*(temperature+273.15)/(blanketTemperature+273.15)-101.3;
+import {conditions,filmGrip,type Weather} from './Conditions';
+const inflationAt=(temperature:number,compound:TyreCompound)=>261.3*(temperature+273.15)/(tyreCompounds[compound].blanket+273.15)-101.3;
 export class Tyre{
+ weather:Weather=conditions.dry;
+ coreTemperature:number=tyreCompounds.soft.optimal;
  private readonly inertia=1.45; // kg m²
  axlePower=0; // W, signed mechanical work at this hub
  brakeHeat=0; // J still to reach the tyre through the rim
@@ -25,7 +27,7 @@ export class Tyre{
    // Enabling in motion starts with the warm set currently on the car.
    if(!enabled || Math.abs(this.omega)<1)this.replace();
  }
- omega=0;angle=0;slip=0;temperature:number=tyreCompounds.soft.optimal;pressure=inflationAt(this.temperature);contactPressure=0;
+ omega=0;angle=0;slip=0;temperature:number=tyreCompounds.soft.optimal;pressure=inflationAt(this.coreTemperature,this.rubber);contactPressure=0;
  readonly heat=new Float32Array(48);
  readonly wear=new Float32Array(48);
  degradation=0;
@@ -44,21 +46,24 @@ export class Tyre{
    const c=tyreCompounds[this.rubber];
    if(!this.simulateWear)return c.grip;
    // Pressure deviating from the hot target reduces the usable footprint.
-   const delta=(this.pressure-inflationAt(c.optimal))/35;
+   const delta=(this.pressure-inflationAt(c.optimal,this.rubber))/35;
    return tyreGrip(this.rubber,this.temperature,this.degradation)*(1-Math.min(.10,.035*delta*delta));
+ }
+ waterGrip(speed:number){
+   return filmGrip(this.rubber,this.weather.water,speed,this.pressure,this.degradation);
  }
  rollingForce(speed:number,load:number){
    const flex=Math.sqrt(175/Math.max(110,this.pressure));
    return Math.max(0,load)*rollingCoefficient(speed)*tyreCompounds[this.rubber].rolling*flex;
  }
  // Worker trials and the live car must start with the same gas state.
- restore(temperature:number,wear:number,pressure=inflationAt(temperature),brakeHeat=0){
-   this.temperature=temperature;this.degradation=wear;this.pressure=pressure;this.brakeHeat=brakeHeat;
+ restore(temperature:number,wear:number,pressure=inflationAt(temperature,this.rubber),brakeHeat=0,core=temperature){
+   this.coreTemperature=core;this.temperature=temperature;this.degradation=wear;this.pressure=pressure;this.brakeHeat=brakeHeat;
  }
  replace(){
    this.brakeHeat=0;this.degradation=0;
-   this.temperature=this.simulateWear?blanketTemperature:tyreCompounds[this.rubber].optimal;
-   this.pressure=inflationAt(this.temperature);
+   this.coreTemperature=this.temperature=this.simulateWear?tyreCompounds[this.rubber].blanket:tyreCompounds[this.rubber].optimal;
+   this.pressure=inflationAt(this.coreTemperature,this.rubber);
    this.clearFlatSpots();
  }
  private updateTread(dt:number,speed:number,load:number,slipPower:number,lateralPower:number){
@@ -70,14 +75,25 @@ export class Tyre{
    // Regenerated energy has already been removed from this reservoir.
    const transfer=this.brakeHeat*(1-Math.exp(-dt/14));
    this.brakeHeat-=transfer;
-   const work=load>0 ? .19*slipPower+.77*lateralPower+.94*flex : 0;
-   // Effective tread mass falls with abrasion. The road conducts heat
-   // only while the contact patch is loaded.
-   const loss=(50+1.45*speed+8*Math.min(1,load/1800))*this.coolingScale*(this.temperature-32);
-   this.temperature=Math.max(32,Math.min(165,this.temperature+(dt*(work-loss)+transfer)/(c.capacity*this.massScale*(1-.16*this.degradation))));
+   // Two thermal reservoirs. Slip acts on the surface, flex and rim heat
+   // mostly enter the carcass. Internal conduction is equal and opposite.
+   const {air,road,water}=this.weather;
+   const contact=Math.max(0,Math.min(1,load/1800));
+   const wet=water/(.5+water);
+   const slipHeat=load>0?.19*slipPower+.77*lateralPower:0;
+   const exchange=510*(this.temperature-this.coreTemperature);
+   const airLoss=(18+.77*speed)*(this.temperature-air);
+   const roadLoss=contact*(20+.30*speed+wet*(32+2.25*speed))*(this.temperature-road);
+   const coreLoss=(8+.20*speed)*(this.coreTemperature-air);
+   const capacity=c.capacity*this.massScale;
+   const surface=slipHeat+.24*flex-exchange-(airLoss+roadLoss)*this.coolingScale;
+   const bulk=.70*flex+exchange-coreLoss*this.coolingScale;
+   const ambient=Math.min(air,road);
+   this.temperature=Math.max(ambient,Math.min(165,this.temperature+dt*surface/(capacity*.36*(1-.30*this.degradation))));
+   this.coreTemperature=Math.max(ambient,Math.min(150,this.coreTemperature+(dt*bulk+transfer)/(capacity*.64)));
    const hot=Math.max(0,this.temperature-c.optimal-c.window);
    const abrasion=load>0 ? .000002*speed*Math.min(2,load/3500)+1.45e-8*(slipPower+lateralPower) : 0;
-   this.degradation=Math.min(1,this.degradation+dt*c.wear*abrasion*(1+Math.min(3,.002*hot*hot)));
+   this.degradation=Math.min(1,this.degradation+dt*c.wear*abrasion*(1-.47*wet)*(1+Math.min(3,.002*hot*hot)));
  }
  private readonly coolingScale:number;
  private readonly massScale:number;
@@ -136,7 +152,7 @@ export class Tyre{
      if(this.locked)for(let i=0;i<this.wear.length;i++)this.wear[i]=this.depthAt((i+.5)*2*Math.PI/this.wear.length);
      this.updateTread(dt,Math.abs(v),load,power,lateralPower);
    }
-   const inflation=inflationAt(this.temperature)+Math.min(12,Math.max(-4,(load-2800)/1000));
+   const inflation=inflationAt(this.coreTemperature,this.rubber)+Math.min(12,Math.max(-4,(load-2800)/1000));
    this.pressure+=(Math.max(120,Math.min(260,inflation))-this.pressure)*(1-Math.exp(-dt/ .08));
    // A carcass carries part of the load. Footprint grows sublinearly with load.
    const area=Math.min(.045*this.massScale,.016*(160/this.pressure)*(Math.max(0,load)/2800)**.84);

@@ -1,6 +1,6 @@
 import {canopyAtlas} from './Roadside';
-import {pavement} from './Pavement';
+import {woodlandAtlas} from './SpaWoodland';
 import type {SceneryMaps} from './Landscape';
 
-const maps:SceneryMaps={atlas:canopyAtlas(),pavement:pavement()};
-self.postMessage(maps,{transfer:[maps.atlas.pixels.buffer,maps.pavement.pixels.buffer]});
+const maps:SceneryMaps={atlas:canopyAtlas(),crowns:woodlandAtlas()};
+self.postMessage(maps,{transfer:[maps.atlas.pixels.buffer,maps.crowns.pixels.buffer]});

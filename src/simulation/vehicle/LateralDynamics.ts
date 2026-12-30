@@ -1,3 +1,5 @@
+import {waterDrag} from './Conditions';
+import {sideCentre} from './AeroPlatform';
 import {Tyre} from './Tyre';
 import rig from '../../../vehicles/rb22/rig/wheels.json';
 import {MathUtils} from 'three';
@@ -29,15 +31,15 @@ export class LateralDynamics {
    this.rollingDrag=this.rearPower=0;this.rearDriveReserve=0;this.suspension.reset();this.longitudinalForce=0;
    for(const k of corners){
      this.rolling[k]=0;this.wheelFy[k]=0;this.wheelFx[k]=0;
-     const {compound,wearEnabled}=this.tyres[k];
+     const {compound,wearEnabled,weather}=this.tyres[k];
      this.tyres[k]=newTyre(k);
-     this.tyres[k].compound=compound;this.tyres[k].wearEnabled=wearEnabled;
+     this.tyres[k].weather=weather;this.tyres[k].compound=compound;this.tyres[k].wearEnabled=wearEnabled;
    }
    this.steerVelocity=this.steer=this.vy=this.yawRate=this.ay=this.offset=this.headingError=this.acceleration=0;
  }
  longitudinalStep(h:number,v:number,request:number,slope:number,verticalAcceleration:number,opening:number,coastRegen=0){
  for(const k of corners){this.suspension.runout[k]=this.tyres[k].runout;this.suspension.runoutRate[k]=this.tyres[k].runoutRate;}
- const p=lateralParameters;this.suspension.beta=Math.atan2(this.vy,Math.max(1,v));this.suspension.step(h,v,this.acceleration,this.ay,slope,verticalAcceleration,opening);
+ const p=lateralParameters;this.suspension.step(h,v,this.acceleration,this.ay,slope,verticalAcceleration,opening,this.vy);
  // Dissipate the longitudinal share of sliding work only while in contact.
  let skidDrag=0;
  for(const patch of this.suspension.plank.patches){
@@ -58,7 +60,8 @@ export class LateralDynamics {
    this.tyres[k].lateralForce=this.wheelFy[k];
    const split=suspensionParameters.brakeFront;
    const fraction=request<0?(front?split:1-split)/2:(front?0:.5);
-   const limit=this.suspension.capacity(k,p.grip*this.tyres[k].grip);
+   this.suspension.film[k]=tyre.waterGrip(speed);
+   const limit=this.suspension.capacity(k,p.grip*tyre.grip);
    const lateral=Math.abs(this.wheelFy[k]);
    const available=Math.sqrt(Math.max(0,limit*limit-lateral*lateral));
    const transfer=front?0:(k==='RL'?bias:-bias);
@@ -69,7 +72,7 @@ export class LateralDynamics {
    const fx=tyre.step(h,speed,applied,available,load);
    this.wheelFx[k]=fx;
    if(!front)this.rearPower+=tyre.axlePower;
-   const rolling=tyre.rollingForce(speed,load)+this.suspension.looseDrag[k]*load*Math.min(1,Math.abs(speed));
+   const rolling=tyre.rollingForce(speed,load)+(this.suspension.looseDrag[k]+waterDrag(tyre.weather.water,speed))*load*Math.min(1,Math.abs(speed));
    this.rolling[k]=rolling*Math.sign(speed);
    this.rollingDrag+=rolling;
    this.longitudinalForce+=(fx-this.rolling[k])*Math.cos(steer)-this.wheelFy[k]*Math.sin(steer);
@@ -127,7 +130,8 @@ export class LateralDynamics {
  this.rearDriveReserve=2*Math.min(remaining('RL',rearLeft),remaining('RR',rearRight));
  const lateralAcceleration=(front+rear+this.suspension.sideForce)/p.mass;
  const dynamicVy=this.vy+h*(lateralAcceleration-v*this.yawRate);
- const dynamicYaw=this.yawRate+h*(p.frontArm*front-p.rearArm*rear+differentialMoment)/p.inertia;
+ const windMoment=this.suspension.sideForce*(sideCentre.z+(p.frontArm-p.rearArm)/2);
+ const dynamicYaw=this.yawRate+h*(p.frontArm*front-p.rearArm*rear+differentialMoment+windMoment)/p.inertia;
  // Smooth low-speed handover avoids singular slip equations at standstill.
  const t=MathUtils.clamp((v-2)/3,0,1),blend=t*t*(3-2*t),kinYaw=v*Math.tan(this.steer)/L,kinVy=p.rearArm*kinYaw;
  this.vy=MathUtils.lerp(kinVy,dynamicVy,blend);this.yawRate=MathUtils.lerp(kinYaw,dynamicYaw,blend);

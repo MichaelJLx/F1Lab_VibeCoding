@@ -1,5 +1,5 @@
-// Bake a seamless aggregate and worn racing groove. The fine bump channel
-// retains its 2 m repeat, independent of the much longer rubber pattern.
+// Long-scale rubber transfer on the reference line. Stone grain comes
+// from the shorter 2.1 m scan rather than this 16 x 24 m mask.
 export function pavement(){
  const size=512,pixels=new Uint8Array(size*size*4);
  let seed=84;
@@ -11,13 +11,13 @@ export function pavement(){
    const patch=Math.sin(t*2)+.55*Math.sin(t*3+1.7);
    for(let x=0;x<size;x++){
      const u=(x/size-.5)*16,d=Math.abs(u-drift);
-     const grain=(random()+random()-1)*57;
+     const grain=(random()+random()-1)*18;
      const streak=streaks[x]-.5;
-     const speckle=random()<.018?42:0;
-     const marks=Math.exp(-((d-.86)**2)*7);
+     const speckle=random()<.014?18:0;
+     const marks=Math.exp(-((d-.86)**2)*9);
      const groove=Math.exp(-.34*d*d);
      const shade=203+grain+speckle+streak*11+patch*4+Math.sin(x*.096+t)*3
-       -groove*(23+9*streak+4*patch)-marks*(20+24*streak+8*patch);
+       -groove*(26+11*streak+5*patch)-marks*(26+24*streak+8*patch);
      const index=4*(y*size+x);
      pixels.fill(Math.min(255,shade),index,index+3);
      pixels[index+3]=255;
