@@ -75,6 +75,7 @@ test('presentation reads a reusable snapshot without steering or advancing the c
    incoming.sync(replica,buffer,true);
    assert.equal(replica.simulationTime,drive.simulationTime);
    assert.equal(replica.speed,drive.speed);
+   assert.equal(replica.player.steering,drive.player.steering);
    assert.ok(replica.pose().position.equals(drive.pose().position));
    assert.ok(replica.pose().quaternion.equals(drive.pose().quaternion));
    const at=replica.pose().position.clone();
@@ -144,3 +145,25 @@ test('WASM manifold and swept fallback agree on impact time, side and wall type'
  assert.ok(rubber.restitution<concrete.restitution);
  assert.ok(rubber.friction>strike(1).friction);
 });
+
+test('keyboard taps build progressively, unwind first and never snap to opposite lock',()=>session('be-1925',d=>{
+ const drive=d.player,step=1/120;
+ const press=(mask:number,n:number,speed:number)=>{
+   drive.mask=mask;
+   let steering=0;
+   for(let i=0;i<n;i++)steering=drive.command(step,speed,0,d.dynamics).steer;
+   return steering;
+ };
+ for(const speed of [0,30,80]){
+   drive.reset();
+   const tap=press(4,12,speed),half=press(4,42,speed),lock=press(4,96,speed);
+   assert.ok(tap>0 && tap<.13*lock && Math.abs(half-4.5*tap)<1e-8);
+   assert.ok(press(8,12,speed)>0);
+   assert.ok(press(8,48,speed)<0);
+   assert.equal(press(12,48,speed),0);
+   assert.equal(press(0,1,speed),0);
+ }
+ drive.reset();run(d,4,6);
+ assert.ok(d.dynamics.steer>0 && d.dynamics.steer<.05);
+ run(d,0,30);assert.ok(Math.abs(d.dynamics.steer)<.002);
+}));

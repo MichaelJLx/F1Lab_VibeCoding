@@ -10,7 +10,9 @@ const varyings='varying vec3 skinPoint,skinNormal;\n';
 const shader=varyings+`
  uniform mat3 normalMatrix;
  uniform vec4 wheelSoil;
- uniform vec3 skinFlow,skinRain,skinDrift;
+ uniform vec3 skinFlow,skinRain,skinEpoch;
+ uniform vec4 skinPaths[3];
+ uniform float skinTurn;
  uniform float skinWater,skinTime,skinSoil;
  vec3 skinHash(vec3 p){
    p=fract(p*vec3(.1031,.1030,.0973));
@@ -38,39 +40,80 @@ const finish=`
      vec3 grid=p*63.;
      vec3 seed=skinHash(floor(grid));
      vec3 q=fract(grid)-.24-.52*seed;
-     vec3 flow=skinFlow-n*dot(n,skinFlow);
+     // Apparent wind at this point includes angular velocity about the car.
+     vec3 arm=vec3(-p.z,0.,p.x);
+     // Flow separates around the nose and the shoulder of each sidepod.
+     // An oblique wind moves the dividing streamline off the centreline.
+     float deflect=(.06+.19*smoothstep(.025,.46,abs(n.x)))*smoothstep(.08,.44,p.y);
+     float split=clamp(5.*p.x+skinFlow.x,-1.,1.)*deflect;
+     vec3 localFlow=skinFlow+arm*skinTurn;
+     localFlow.x-=localFlow.z*split;
+     vec3 flow=localFlow-n*dot(n,localFlow);
      float id=fract(dot(seed,vec3(7.,17.,37.)));
      float life=fract(id+skinTime*(.43+.64*seed.y));
      float size=(.112+.166*seed.z)*(.60+.40*smoothstep(.0,.46,life))*(1.-smoothstep(.87,1.,life));
      float wet=detail*smoothstep(.0,.31,film)*smoothstep(id-.15,id+.15,film+.36);
-     q-=flow*(.09*life+.33*dot(flow,q));
+     q-=flow*(.049*life+.135*dot(flow,q))/max(1.,dot(flow,flow));
      float r=length(q);
      float aa=max(.024,pixel*31.);
      float cap=wet*smoothstep(0.,.05,life)*(1.-smoothstep(size-aa,size+aa,r));
      vec3 slope=(q-n*dot(q,n))/max(.075,size);
      float edge=smoothstep(.45,1.,r/max(.045,size));
-     float shear=smoothstep(.045,.63,length(flow));
-     if(shear>.001){
-       // Follow the longitudinal section on both horizontal and vertical
-       // panels. Each 96 mm reach has a moving head and a thinning tail.
+     float shear=smoothstep(.018,.69,length(flow));
+     cap*=1.-.69*shear;
+     if(length(flow)>.008){
+       // Work in the most stable projection of each panel. Backtrace recent
+       // deposits along the tangent; the head and the older tail can disagree
+       // as the car turns. Offsets are bounded by the distance since release.
+       bool nose=abs(n.z)>max(abs(n.x),abs(n.y));
        bool top=abs(n.y)>abs(n.x);
-       vec2 xz=top?p.xz:p.yz;
-       vec2 displacement=top?skinDrift.xz:skinDrift.yz;
-       vec2 cells=(xz-displacement)*vec2(66.,10.);
-       vec3 grain=skinHash(vec3(mod(floor(cells),256.),top?3.:19.));
-       vec2 d=fract(cells)-vec2(.27+.46*grain.x,.18+.25*grain.y);
-       float lengthWet=(.16+.39*grain.z)*shear;
-       float tail=clamp(d.y,0.,lengthWet);
-       d.x+=tail*(.14*sin(19.*tail+grain.z*6.)-clamp((top?flow.x:flow.y)*4.,-.42,.42));
-       vec2 delta=vec2(d.x,(d.y-tail)*6.6);
-       float trailSize=(.095+.091*grain.y)*mix(1.,.33,smoothstep(0.,.095,tail));
-       float dist=length(delta);
-       float trail=wet*shear*(1.-smoothstep(lengthWet*.65,lengthWet+.001,tail))*
-           (1.-smoothstep(trailSize-aa,trailSize+aa,dist));
-       vec3 side=top?vec3(delta.x,0.,delta.y):vec3(0.,delta.x,delta.y);
-       slope=mix(slope,(side-n*dot(n,side))/max(.04,trailSize),trail);
-       edge=mix(edge,smoothstep(.25,1.,dist/max(.04,trailSize)),trail);
-       cap=max(cap*(1.-.52*shear),trail);
+       vec3 across=(nose||top)?vec3(1,0,0):vec3(0,1,0);
+       vec3 along=nose?vec3(0,1,0):vec3(0,0,1);
+       vec2 velocity=vec2(dot(across,flow),dot(along,flow));
+       float speed=length(velocity);
+       vec2 axis=velocity/max(.001,speed);
+       vec2 ortho=vec2(-axis.y,axis.x);
+       vec2 surface=vec2(dot(across,p),dot(along,p));
+       for(int i=0;i<3;i++){
+         vec4 path=skinPaths[i];
+         float cycle=skinEpoch[i];
+         float age=fract(cycle);
+         vec3 shift=path.xyz+arm*path.w;
+         shift.x-=shift.z*split;
+         shift-=n*dot(n,shift);
+         vec2 travel=vec2(dot(across,shift),dot(along,shift));
+         float scale=.85+.19*float(i);
+         vec2 pitch=vec2(.034,.093)*scale;
+         vec2 space=(surface-travel)/pitch+vec2(1.73,2.91)*float(i);
+         vec3 grain=skinHash(vec3(floor(space),floor(cycle)+31.*float(i)));
+         // A range of contact-line thresholds and residence times. Newly
+         // arrived drops pin briefly, accelerate, then break up independently.
+         float mobile=smoothstep(.009,.065+.22*grain.x,speed);
+         float alive=smoothstep(.16*grain.z,.18+.16*grain.z,age)*
+           (1.-smoothstep(.56+.22*grain.y,.90+.10*grain.y,age));
+         vec2 d=(fract(space)-.5-(grain.xy-.5)*vec2(.54,.42))*pitch;
+         float lag=(grain.z-.5)*.021*sin(3.14159*age);
+         d+=ortho*(.0035*(grain.y-.5)*sin(12.*age+grain.z*6.28));
+         float alongPath=-dot(d,axis)-lag;
+         float reach=mix(.003,.041,shear)*(.38+.83*grain.x)*scale;
+         float tail=clamp(alongPath,0.,reach);
+         float turn=dot(ortho,travel)/max(.024,length(travel));
+         float curve=tail*(.7*turn+.13*sin((107.+91.*grain.y)*tail+grain.z*6.28));
+         vec2 delta=vec2(dot(d,ortho)+curve,alongPath-tail);
+         float width=(.0017+.0014*grain.z)*scale*mix(1.,.31,smoothstep(0.,.006,tail));
+         float dist=length(delta);
+         float soft=max(.00024,pixel*.58);
+         vec2 border=abs(fract(space)-.5);
+         float trail=wet*mobile*alive*(1.-smoothstep(.38,.5,max(border.x,border.y)))*
+           (1.-smoothstep(.49*reach,reach,tail))*(1.-smoothstep(width-soft,width+soft,dist));
+         if(trail>cap){
+           vec2 gradient=ortho*delta.x-axis*delta.y;
+           vec3 side=across*gradient.x+along*gradient.y;
+           slope=(side-n*dot(n,side))/width;
+           edge=smoothstep(.32,1.,dist/width);
+           cap=trail;
+         }
+       }
      }
      if(cap>.001){
        vec3 perturb=normalize(normalMatrix*slope+normal*.85);
@@ -115,14 +158,25 @@ const finish=`
 export class BodyWeather {
  private readonly u={
    skinWater:{value:0},skinTime:{value:0},skinSoil:{value:0},
-   skinDrift:{value:new T.Vector3()},skinFlow:{value:new T.Vector3()},skinRain:{value:new T.Vector3()},
+   skinPaths:{value:[new T.Vector4(0,0,0,0),new T.Vector4(0,0,0,0),new T.Vector4(0,0,0,0)]},
+   skinEpoch:{value:new T.Vector3(0,.37,.71)},skinTurn:{value:0},
+   skinFlow:{value:new T.Vector3()},skinRain:{value:new T.Vector3()},
    wheelSoil:{value:new T.Vector4(0,0,0,0)}
  };
  private inverse=new T.Quaternion();
+ private target=new T.Vector3();
+ private step=new T.Vector3();
+ private clearRunoff(){
+   const u=this.u;
+   u.skinFlow.value.setScalar(0);
+   u.skinEpoch.value.set(0,.37,.71);
+   u.skinTurn.value=0;
+   for(const path of u.skinPaths.value)path.setScalar(0);
+ }
  reset(){
    const u=this.u;
    u.skinWater.value=u.skinTime.value=u.skinSoil.value=0;
-   u.wheelSoil.value.setScalar(0);u.skinDrift.value.setScalar(0);
+   u.wheelSoil.value.setScalar(0);this.clearRunoff();
  }
  update(dt:number,frame:RainFrame,weather:Weather,dynamics:LateralDynamics,exposed:boolean,chassis:T.Quaternion){
    if(dt<=0)return;
@@ -154,16 +208,40 @@ export class BodyWeather {
    const film=u.skinWater;
    film.value=T.MathUtils.damp(film.value,supply/(supply+loss),supply+loss,dt);
    if(film.value<.001&&!supply)film.value=0;
-   if(!film.value){u.skinDrift.value.setScalar(0);return;}
+   if(!film.value){this.clearRunoff();return;}
    this.inverse.copy(chassis).invert();
    u.skinTime.value+=dt*(.064+.41*speed*speed);
    u.skinRain.value.copy(frame.air).addScaledVector(frame.gravity,7).applyQuaternion(this.inverse).normalize();
-   const flow=u.skinFlow.value.copy(frame.air).multiplyScalar(speed/72).addScaledVector(frame.apparent,.065)
-     .applyQuaternion(this.inverse).clampLength(0,1);
-   // Surface tension pins small deposits until shear exceeds breakaway.
-   const drift=u.skinDrift.value;
-   drift.addScaledVector(flow,dt*(.19+.27*film.value)*T.MathUtils.smoothstep(flow.length(),.075,.30));
-   drift.x%=256/66;drift.y%=256/66;drift.z%=256/10;
+   // Estimate surface shear from relative dynamic pressure. The apparent
+   // acceleration includes gravity, braking and cornering in g. All transport
+   // is local to the sprung car, independent of the camera and world origin.
+   const mobility=(.55+.65*film.value);
+   const drag=Math.min(air,105)*.000225*mobility;
+   const target=this.target.copy(frame.air).multiplyScalar(drag)
+     .addScaledVector(frame.apparent,.062*mobility).applyQuaternion(this.inverse).clampLength(0,1.85);
+   const turn=frame.yawRate*drag;
+   // Integrate the exponential velocity response analytically, including
+   // the distance travelled during a frame in which the wind changes.
+   const tau=.036,blend=-Math.expm1(-dt/tau);
+   const delta=this.step.copy(u.skinFlow.value).sub(target).multiplyScalar(tau*blend).addScaledVector(target,dt);
+   const spin=turn*dt+(u.skinTurn.value-turn)*tau*blend;
+   u.skinFlow.value.lerp(target,blend);
+   u.skinTurn.value+=(turn-u.skinTurn.value)*blend;
+   const distance=delta.length();
+   for(let i=0;i<3;i++){
+     const path=u.skinPaths.value[i],epoch=u.skinEpoch.value.getComponent(i);
+     const response=.52+i*.36;
+     const age=dt*(.27+.075*i)+distance*response/(.196+.028*i);
+     const next=epoch+age;
+     let portion=response;
+     if(Math.floor(next)!==Math.floor(epoch)){
+       path.setScalar(0);
+       portion*=(next%1)/age;
+     }
+     path.x+=delta.x*portion;path.y+=delta.y*portion;path.z+=delta.z*portion;
+     path.w+=spin*portion;
+     u.skinEpoch.value.setComponent(i,next%4096);
+   }
  }
  bind(chassis:T.Group){
    const seen=new Set<T.Material>();
@@ -175,7 +253,7 @@ export class BodyWeather {
           !/^redbull_(paint|decals|number_|carbon|detail)/.test(mat.name))return;
        seen.add(mat);
        const compile=mat.onBeforeCompile,key=mat.customProgramCacheKey();
-       mat.customProgramCacheKey=()=>key+'-panel-water-v2';
+       mat.customProgramCacheKey=()=>key+'-panel-water-v3';
        mat.onBeforeCompile=(program,renderer)=>{
          compile.call(mat,program,renderer);
          Object.assign(program.uniforms,this.u);

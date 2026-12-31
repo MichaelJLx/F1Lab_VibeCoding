@@ -19,7 +19,7 @@ import {pressureMap} from './pressure/PressureMap';
 import {createAirflow,airflowShape,previewWind} from './airflow/Airflow';
 import {bindSuspensionLinks,fitDiffuserEdges} from './vehicle/SuspensionLinks';
 import {staticDrop,rootClearance,staticRake,pivotHeight} from '../simulation/vehicle/AeroPlatform';
-import {rainLights} from './vehicle/RainLight';
+import {takeModel} from './vehicle/ModelRequests';
 import {TyreSmoke} from './effects/TyreSmoke';
 import {SkidSparks} from './effects/SkidSparks';
 import {energyWindow,shiftRpm} from '../simulation/vehicle/Gearbox';
@@ -174,7 +174,6 @@ export class Inspector {
  private rearLampMaterials:T.MeshStandardMaterial[]=[];
  private mirrorLampMaterials:T.MeshStandardMaterial[]=[];
  private rearLight=new RearLight();
- private rainLights=rainLights();
  private previewTime=0;
  private rearLightState:RearLightState={time:0,running:false,consumption:false,pitLimited:false,speed:0,electricKw:0,energyRatio:1,deploymentAllowed:false,flying:false,brake:0,throttle:0};
  private roofDrag?:{id:number,x:number,y:number};
@@ -208,12 +207,12 @@ export class Inspector {
  this.track.group.scale.setScalar(this.displayScale);this.line.group.scale.setScalar(this.displayScale);
  this.scene.add(this.track.group,this.line.group,this.sparks.trails,this.tyreSmoke.mesh,this.rain.mesh);
  const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
- const equipment=loader.loadAsync('/drivers/white-suit.glb').catch(error=>{
+ const equipment=takeModel(loader,'driver').catch(error=>{
    console.warn('车手模型暂时无法载入',error);return undefined;
  });
- loader.load('/vehicles/rb22/model.glb',async g=>{
+ takeModel(loader,'car').then(async g=>{
  const driver=await equipment;
- if(this.destroyed){this.disposeObject(g.scene);return;}this.car=g.scene;this.scene.add(this.car);this.car.scale.setScalar(this.displayScale);
+ if(this.destroyed){this.disposeObject(g.scene);if(driver)this.disposeObject(driver.scene);return;}this.car=g.scene;this.scene.add(this.car);this.car.scale.setScalar(this.displayScale);
  // Preserve source textures and use the device's full oblique texture filtering.
  const anisotropy=this.renderer.capabilities.getMaxAnisotropy();
  this.car.traverse(object=>{
@@ -376,14 +375,17 @@ export class Inspector {
  this.setAirflow(this.flowRequested);
  this.daylight.bind(this.car);
  this.bodyWeather.bind(this.chassis);
- this.chassis.add(this.rainLights);
  if(driver&&this.steeringWheel)this.driver=new Driver(this.chassis,this.steeringWheel,this.helmetMount,driver.scene);
  this.daylight.light.bindCar(this.car,this.optics.motion.surfaces.shadows);
  this.car.add(this.shadow);
  this.car.traverse(o=>{if(o instanceof T.Mesh)for(const m of Array.isArray(o.material)?o.material:[o.material])if(m instanceof T.MeshStandardMaterial)m.envMapIntensity=.8;});
  this.resetCamera();
- this.prepareCar(this.car);},undefined,()=>this.onError('赛车暂时无法载入，请刷新页面重试。'));
- this.tick();
+ this.prepareCar(this.car);
+ }).catch(error=>{
+   if(this.destroyed)return;
+   console.error('赛车载入失败',error);
+   this.onError('赛车暂时无法载入，请刷新页面重试。');
+ });
  }
  // Queue shader compilation and upload each unique paint/tyre texture
  // once while the loading indicator is up, never in a launch or camera cut.
@@ -417,6 +419,10 @@ export class Inspector {
      }
      if(maps.size){requestAnimationFrame(upload);return;}
      car.visible=true;
+     // Neither the placeholder camera at the world origin nor an empty pit
+     // needs a full shadow and post-processing pass while the GLBs decode.
+     this.last=performance.now();
+     this.tick(this.last);
      // The worker can finish after the car. Let the normal idle draw upload
      // the visible track before launch. A failed worker cannot lock the UI.
      const deadline=performance.now()+2000;
@@ -589,10 +595,9 @@ export class Inspector {
  warning.flying=drive.flying;warning.wet=drive.weather.water>0;warning.brake=gearbox.brake;warning.throttle=gearbox.throttle;
  const tail=drive.status==='paused'?this.rearLight.intensity:this.rearLight.update(warning),pulse=this.rearLight.frontIntensity;
  for(const lens of this.mirrorLampMaterials)lens.emissiveIntensity=pulse*1.6;
- for(const lens of this.rearLampMaterials)lens.emissiveIntensity=tail*1.6;
- this.tailPulse.value=tail*1.6;
- this.rainLights.material.uniforms.power.value=tail;
- this.rainLights.material.uniforms.haze.value=Math.min(1,drive.weather.water)*T.MathUtils.smoothstep(drive.speed,0,62);
+ // Identical GLB lenses and emissive power in every weather condition.
+ this.tailPulse.value=tail*2.45;
+ for(const lens of this.rearLampMaterials)lens.emissiveIntensity=this.tailPulse.value;
  if(this.car)this.sparks.update(dt,this.cruise);
  if(this.car)this.chase?.sync(this.car,this.camera,this.controls.target,this.displayScale,drive.awaitingStart,dt);
  if(this.car){
@@ -642,7 +647,7 @@ export class Inspector {
  this.placeWheel(key as Corner,this.motion.frame.hubs[key as Corner],w.steer);
  }
  this.updateLinks?.();
- if(this.car)this.tyreSmoke.update(dt,this.cruise,this.wheels,this.car,this.displayScale,tail,this.chassis);
+ if(this.car)this.tyreSmoke.update(dt,this.cruise,this.wheels,this.car,this.displayScale,this.tailPulse.value,this.chassis);
  if(this.steeringWheel && this.wheels.FL && this.wheels.FR){
    // Symmetric rack angle from the two displayed Ackermann angles.
    const left=this.wheels.FL.steer,right=this.wheels.FR.steer;
@@ -658,7 +663,6 @@ export class Inspector {
  // A downhill broadcast camera can be below the car's tangent plane.
  // Only an inspection orbit should switch to the underbody renderer.
  const under=this.mode==='follow'&&height<-.1;
- this.rainLights.visible=tail>0&&!!warning.wet&&!under&&this.mode!=='helmet'&&this.mode!=='onboard';
  for(const [key,shadow] of Object.entries(this.wheelShadows)){
    shadow.position.y=-this.wheels[key].pivot.position.y+.009;
    shadow.visible=!under;
@@ -707,7 +711,7 @@ export class Inspector {
  const rain=under?0:drive.weather.rain;
  this.rain.update(this.camera,this.mode,weatherDt,exposed?rain:0,this.daylight.sceneScale,drive.weather.windX,drive.weather.windZ,this.track.surface);
  if(this.car){
-   this.rainFrame.update(this.car.quaternion,drive.speed,drive.dynamics,drive.weather);
+   this.rainFrame.update(this.car.quaternion,drive.player.reverse?-drive.speed:drive.speed,drive.dynamics,drive.weather);
    this.bodyWeather.update(weatherDt,this.rainFrame,drive.weather,drive.dynamics,exposed,this.chassis.quaternion);
  }
  this.optics.weather(this.car,rain,weatherDt,this.rainFrame,exposed,drive.weather.water);
@@ -776,13 +780,13 @@ export class Inspector {
    const w=Math.min(source.width,source.height*2,canvas.width),h=Math.floor(w/2);
    // The replay is copied directly, without the optics pass. Keep its
    // alpha opaque and leave the live camera's particles out of the replay.
-   const rain=this.optics.motion.rain.value,falling=this.rain.mesh.visible,spray=this.tyreSmoke.mesh.visible,glow=this.rainLights.visible;
+   const rain=this.optics.motion.rain.value,falling=this.rain.mesh.visible,spray=this.tyreSmoke.mesh.visible;
    this.daylight.light.focus();
    this.optics.motion.rain.value=0;
-   this.rain.mesh.visible=this.tyreSmoke.mesh.visible=this.rainLights.visible=false;
+   this.rain.mesh.visible=this.tyreSmoke.mesh.visible=false;
    this.cameraHousing?.setVisible(false);renderer.setViewport(0,0,w/ratio,h/ratio);renderer.render(this.scene,this.replayCamera);
    this.optics.motion.rain.value=rain;
-   this.rain.mesh.visible=falling;this.tyreSmoke.mesh.visible=spray;this.rainLights.visible=glow;
+   this.rain.mesh.visible=falling;this.tyreSmoke.mesh.visible=spray;
    canvas.getContext('2d')?.drawImage(source,0,source.height-h,w,h,0,0,canvas.width,canvas.height);
    renderer.setViewport(viewport);car.position.copy(pos);car.quaternion.copy(q);this.chassis.rotation.copy(roll);this.chassis.position.y=height;
    for(const [key,w] of Object.entries(this.wheels)){

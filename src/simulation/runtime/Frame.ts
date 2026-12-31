@@ -52,7 +52,7 @@ export class Frame {
     const patches = d.dynamics.suspension.plank.patches.filter((p) => p.metal).length;
     this.size =
       7 +
-      1 +
+      2 +
       7 +
       3 +
       progress.length +
@@ -93,6 +93,7 @@ export class Frame {
     } else pose.quaternion.toArray(values, i);
     i += 4;
     const time = scalar(d.simulationTime);
+    const steering = scalar(d.player.steering);
     const r = d.race;
     const invalid = flag(r.invalidLap),
       reverse = flag(d.player.reverse),
@@ -109,6 +110,7 @@ export class Frame {
       d.state.updateWeather();
       r.invalidLap = invalid;
       d.player.reverse = reverse;
+      d.player.steering = steering;
       d.gearbox.deploymentAllowed = deployment;
       r.standingLap = grid;
       r.launchRestricted = restricted;

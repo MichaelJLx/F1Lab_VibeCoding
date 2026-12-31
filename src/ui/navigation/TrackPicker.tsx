@@ -8,7 +8,7 @@ export function CircuitFlag({id}:{id:string}){
   return <span aria-hidden="true" className="circuit-flag">{flag}</span>;
 }
 
-export function TrackPicker({active,onChoose,onClose,error}: {error?:string,active:string|null,onChoose:(id:string)=>void,onClose?: () => void}) {
+export function TrackPicker({active,onChoose,onClose,error,pending}: {pending?:string,error?:string,active:string|null,onChoose:(id:string)=>void,onClose?: () => void}) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current!;
@@ -30,8 +30,8 @@ export function TrackPicker({active,onChoose,onClose,error}: {error?:string,acti
           {error&&<p role="alert">{error}</p>}
           <div className="track-grid">
         {circuits.map((c, index) => <button key={c.id} className={`circuit-card ${active === c.id ? 'previewed' : ''}`}
-          autoFocus={!onClose && index===0} aria-pressed={active === c.id} onClick={() => onChoose(c.id)}>
-          <div className="circuit-meta"><span className="circuit-region"><CircuitFlag id={c.id}/>{c.region}</span>{c.id===active&&<small>当前赛道</small>}</div>
+          disabled={!!pending} aria-busy={pending===c.id} autoFocus={!onClose && index===0} aria-pressed={active === c.id} onClick={() => onChoose(c.id)}>
+          <div className="circuit-meta"><span className="circuit-region"><CircuitFlag id={c.id}/>{c.region}</span>{pending===c.id&&<small role="status">正在加载…</small>}{c.id===active&&<small>当前赛道</small>}</div>
           <svg viewBox="0 0 240 132" role="img" aria-label={`${c.name} · 布局`}><path d={c.path}/></svg>
           <div className="circuit-name"><span className="circuit-number">{String(index + 1).padStart(2, '0')}</span><div><b>{c.name}</b><small>{c.english}</small></div></div>
           <div className="circuit-facts">{(c.length/1000).toFixed(3)} KM · {c.turns} TURNS</div>

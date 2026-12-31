@@ -222,3 +222,38 @@ test('raked platform clears a smooth straight, sparks under compression and rebo
  assert.ok(s.plank.patches.every(p=>p.gap>0 && p.work===0));
  assert.equal(sparks.trails.visible,false);
 });
+
+test('front-only spray crosses the sidepod, drifts with wind and fades independently of lamp power',()=>{
+ const run=(windX:number,lamp:number)=>{
+   const smoke=new TyreSmoke(1),car=new T.Group(),pivot=new T.Group();
+   pivot.position.set(.75,.35,1.75);car.add(pivot);
+   const tyre=new Tyre(.35);
+   tyre.omega=68/.35;tyre.compound='wet';
+   const loads={FL:2800};
+   const drive={speed:68,status:'running',weather:{water:1.15,windX,windZ:0},track:{getSurfaceHeightAt:()=>0},
+     dynamics:{tyres:{FL:tyre},suspension:{loads}}} as any;
+   const geo=smoke.mesh.geometry as T.InstancedBufferGeometry;
+   const wheels={FL:{pivot,radius:.35}};
+   for(let i=0;i<40;i++){
+     car.position.z+=68/60;
+     smoke.update(1/60,drive,wheels,car,1,lamp);
+   }
+   const positions=geo.getAttribute('center'),alpha=geo.getAttribute('alpha');
+   const far:number[]=[],opacity:number[]=[];
+   for(let i=0;i<geo.instanceCount;i++){
+     if(positions.getZ(i)<car.position.z-3)far.push(positions.getX(i));
+     opacity.push(alpha.getX(i));
+   }
+   assert.ok(far.length>5);
+   assert.ok(Math.min(...opacity)<.1*Math.max(...opacity));
+   loads.FL=0;
+   for(let i=0;i<60;i++)smoke.update(1/60,drive,wheels,car,1,lamp);
+   assert.equal(geo.instanceCount,0);
+   assert.equal(smoke.mesh.visible,false);
+   geo.dispose();(smoke.mesh.material as T.Material).dispose();
+   return {far,opacity};
+ };
+ const lit=run(8,2.45),other=run(-8,2.45);
+ assert.deepEqual(lit,run(8,0));
+ assert.ok(lit.far.every((x,i)=>x>other.far[i]));
+});

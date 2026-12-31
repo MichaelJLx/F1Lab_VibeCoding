@@ -62,16 +62,22 @@ export const wetOptics=`
      if(mask<.5)continue;
      float z=motionDepth(mask);
      float obstacle=1./max(.0001,z*z);
+     float confidence=1.;
      if(mask>.998){
        vec3 offset=samplePos-carEye;
-       if(dot(offset,offset)>12.||dot(offset,upEye)>1.65)continue;
+       // The wet-road pass follows transparent spray. Fade uncertain
+       // near-car hits before the end of the reflection volume, or its
+       // silhouette cuts a hard edge across the already resolved mist.
+       confidence=(1.-smoothstep(5.,12.,dot(offset,offset)))*
+                   (1.-smoothstep(1.05,1.65,dot(offset,upEye)));
+       if(confidence<=0.)continue;
        obstacle=-samplePos.z;
      }
      float hit=smoothstep(-tolerance,0.,obstacle-depth)*(1.-smoothstep(.0,tolerance,obstacle+samplePos.z));
      if(hit<.08)continue;
      vec2 smear=vec2(.008,.022+.023*f);
      vec3 sheen=texture2D(softFrame,tap).rgb*.4+.30*(texture2D(softFrame,tap+smear).rgb+texture2D(softFrame,tap-smear).rgb);
-     float weight=fade*fresnel*hit*(1.-.68*f);
+     float weight=fade*fresnel*hit*(1.-.68*f)*confidence*smoothstep(.08,.26,hit);
      return mix(colour,sheen,weight);
    }
    return colour;

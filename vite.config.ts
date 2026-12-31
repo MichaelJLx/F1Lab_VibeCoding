@@ -15,7 +15,11 @@ function circuitRuntimeOnly():Plugin {
   }
  };
 }
-export default defineConfig({build:{
+export default defineConfig({
+ // The dynamic import lives in the physics worker, outside Vite's HTML scan.
+ // Discovering it mid-launch would invalidate the page and lose the selection.
+ optimizeDeps:{include:['@dimforge/rapier3d-compat']},
+ build:{
  manifest:true,copyPublicDir:false,
  rollupOptions:{output:{onlyExplicitManualChunks:true,manualChunks(id:string){
   if(id.includes('/node_modules/three/build/three.core'))return 'three-core';

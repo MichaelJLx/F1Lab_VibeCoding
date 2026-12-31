@@ -1160,18 +1160,19 @@ test('rain integrates changing wind and lands on sampled surfaces with bounded q
 
 test('mobile panel beads accumulate rearward shear and crosswind, freeze when paused and reset on a cut',()=>{
  const body=new BodyWeather(),frame=new RainFrame(),dynamics=new LateralDynamics();
- const q=new T.Quaternion(),drift=body['u'].skinDrift.value;
+ const q=new T.Quaternion(),drift=body['u'].skinPaths.value[0];
  frame.update(q,0,dynamics,conditions.rain);
  body.update(1,frame,conditions.rain,dynamics,true,q);
- assert.equal(drift.lengthSq(),0);
+ assert.ok(drift.x===0 && drift.z===0 && drift.y<0);
+ body.reset();
  frame.update(q,70,dynamics,conditions.windRain);
- body.update(.4,frame,conditions.windRain,dynamics,true,q);
- assert.ok(drift.z<-.085&&drift.x>0);
+ body.update(.22,frame,conditions.windRain,dynamics,true,q);
+ assert.ok(drift.z<-.06&&drift.x>0);
  const latched=drift.clone();
  body.update(0,frame,conditions.windRain,dynamics,true,q);
  assert.deepEqual(drift,latched);
  frame.update(q,48,dynamics,{windX:-10,windZ:0});
- body.update(.1,frame,conditions.rain,dynamics,true,q);
+ body.update(.09,frame,conditions.rain,dynamics,true,q);
  assert.ok(drift.x<latched.x&&drift.z<latched.z);
  body.reset();assert.equal(drift.lengthSq(),0);
 });
@@ -1307,4 +1308,23 @@ test('track strip trimming never drops a visible span or alters the road indices
    assert.deepEqual(Array.from(mesh.index!.array),indices);
  }
  mesh.dispose();lines.dispose();
+});
+
+test('paint runoff follows signed wind, yaw, braking and speed in the local chassis frame',()=>{
+ const sample=(speed:number,x:number,z:number,yaw=0,brake=0,hz=60)=>{
+   const body=new BodyWeather(),frame=new RainFrame(),d=new LateralDynamics(),q=new T.Quaternion();
+   d.yawRate=yaw;d.acceleration=brake;
+   frame.update(q,speed,d,{windX:x,windZ:z});
+   for(let i=0;i<hz;i++)body.update(1/hz,frame,conditions.rain,d,true,q);
+   return body['u'];
+ };
+ const left=sample(50,8,0),right=sample(50,-8,0),low=sample(20,0,0),fast=sample(72,0,0);
+ assert.ok(left.skinFlow.value.x>0 && right.skinFlow.value.x<0);
+ assert.ok(-fast.skinFlow.value.z>-low.skinFlow.value.z*5);
+ assert.ok(sample(50,0,9).skinFlow.value.z>sample(50,0,-9).skinFlow.value.z);
+ assert.ok(sample(12,0,0,0,-20).skinFlow.value.z>0);
+ const corner=sample(40,0,0,.65);
+ assert.ok(corner.skinTurn.value>0 && corner.skinPaths.value.every(path=>path.w>0));
+ assert.ok(new Set(corner.skinPaths.value.map(path=>path.z)).size===3);
+ assert.ok(sample(40,0,0,.65,0,30).skinFlow.value.distanceTo(sample(40,0,0,.65,0,120).skinFlow.value)<.003);
 });

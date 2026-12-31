@@ -2,7 +2,8 @@ import {keys} from '../../simulation/driving/DriveControl';
 import type {Inspector} from '../../scene/Inspector';
 
 export function bindDrivingKeys(engine:Inspector){
- const clear=()=>engine.controlsChanged(0);
+ const pressed=new Set<string>();
+ const clear=()=>{pressed.clear();engine.controlsChanged(0);};
  const pause=()=>{
    clear();
    if(engine.cruise.status==='running')engine.toggleCruise();
@@ -21,10 +22,12 @@ export function bindDrivingKeys(engine:Inspector){
    const bit=keys[e.code];
    if(!bit || (drive.awaitingStart && e.code==='Space') || (!drive.awaitingStart&&drive.status!=='running'))return;
    e.preventDefault();
-   if(!e.repeat)engine.controlsChanged(drive.player.mask|bit);
+   if(!e.repeat){pressed.add(e.code);engine.controlsChanged(drive.player.mask|bit);}
  };
  const up=(e:KeyboardEvent)=>{
    const bit=keys[e.code];
+   pressed.delete(e.code);
+   for(const code of pressed)if(keys[code]===bit)return;
    if(bit && (engine.cruise.player.mask&bit))engine.controlsChanged(engine.cruise.player.mask&~bit);
  };
  window.addEventListener('keydown',down,true);

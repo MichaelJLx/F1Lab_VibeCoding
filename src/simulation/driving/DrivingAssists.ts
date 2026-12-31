@@ -1,12 +1,11 @@
 import { MathUtils } from 'three';
 import { lateralParameters, type LateralDynamics } from '../vehicle/LateralDynamics';
 import type { DriveCommand } from '../vehicle/Vehicle';
-import { buttons } from './Buttons';
 import { energyWindow } from '../vehicle/Gearbox';
 import { conditions } from '../vehicle/Conditions';
 
 export function keyboardAssist(
-  mask: number,
+  steering: number,
   speed: number,
   available: number,
   d: LateralDynamics,
@@ -16,7 +15,7 @@ export function keyboardAssist(
   clutch: boolean
 ): DriveCommand {
   const lock = 0.05 + 0.54 / (1 + (speed / 18) ** 2);
-  const steer = lock * (Number(!!(mask & buttons.KeyA)) - Number(!!(mask & buttons.KeyD)));
+  const steer = lock * steering;
   const grip = (lateralParameters.mass * 9.81 + d.suspension.downforce) * lateralParameters.grip;
   const brakingForce = Math.min(40500, grip * 0.92) * brake;
   const torque = reverse ? MathUtils.clamp((4 - speed) * 2200, 0, 2500) : available;

@@ -11,12 +11,13 @@ export class PlayerDrive {
   mask = 0;
   reverse = false;
   private held = 0;
+  steering = 0;
   private throttle = 0;
   private brake = 0;
 
   reset() {
     this.reverse = false;
-    this.mask = this.held = this.throttle = this.brake = 0;
+    this.mask = this.held = this.steering = this.throttle = this.brake = 0;
   }
   command(h: number, speed: number, available: number, d: LateralDynamics): DriveCommand {
     const w = !!(this.mask & buttons.KeyW),
@@ -31,7 +32,19 @@ export class PlayerDrive {
     this.throttle += MathUtils.clamp(Number(drive) - this.throttle, -15 * h, 4 * h);
     this.brake += MathUtils.clamp(Number(braking) - this.brake, -12 * h, 7 * h);
 
-    return keyboardAssist(this.mask, speed, available, d, this.throttle, this.brake, this.reverse, clutch);
+    // Slew a normalized demand on the simulation clock, before applying the
+    // speed-dependent steering lock. Unwind quickly, then build opposite lock.
+    const target = Number(!!(this.mask & buttons.KeyA)) - Number(!!(this.mask & buttons.KeyD));
+    let remaining = h;
+    if (this.steering && this.steering * target <= 0) {
+      const toCentre = Math.abs(this.steering) * .26;
+      const unwind = Math.min(remaining, toCentre);
+      this.steering = unwind === toCentre ? 0 : this.steering - Math.sign(this.steering) * unwind / .26;
+      remaining -= unwind;
+    }
+    const step = remaining / (.80 + .36 * MathUtils.smoothstep(speed, 18, 65));
+    this.steering += MathUtils.clamp(target - this.steering, -step, step);
+    return keyboardAssist(this.steering, speed, available, d, this.throttle, this.brake, this.reverse, clutch);
   }
   get clutch() {
     return !!(this.mask & buttons.Space);
