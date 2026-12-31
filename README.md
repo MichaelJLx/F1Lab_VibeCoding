@@ -92,8 +92,8 @@ npm run dev
       <br><b>斯帕 · 雨天追车</b>
     </td>
     <td width="50%" align="center">
-      <a href="outputs/2026-12-30_11_README实机截图/monaco-helmet.jpg"><img src="outputs/2026-12-30_11_README实机截图/monaco-helmet.jpg" alt="从车手头盔内看向摩纳哥隧道右弯，方向盘显示 5 挡、192 km/h"></a>
-      <br><b>摩纳哥 · 隧道内的头盔视角</b>
+      <a href="outputs/2026-12-31_05_README雨天头盔视角/spa-helmet-rain.png"><img src="outputs/2026-12-31_05_README雨天头盔视角/spa-helmet-rain.png" alt="斯帕雨天，车手透过挂着水珠的头盔镜片望向维修区出口，右侧是车库，左侧是看台"></a>
+      <br><b>斯帕 · 雨天头盔视角</b>
     </td>
   </tr>
   <tr>
@@ -434,6 +434,7 @@ scripts/vehicles/build-airflow-boundary.py → public/vehicles/rb22/airflow-boun
 
 | 任务标识 | 主题 | 状态 | 更新日期 | 当前实现 |
 | --- | --- | --- | --- | --- |
+| 2026-12-31_05_README雨天头盔视角 | 更新实机画廊中的斯帕雨天维修区画面 | 已完成 | 2026-12-31 | [实机画廊](#实机画面) · [头盔视角原图](outputs/2026-12-31_05_README雨天头盔视角/spa-helmet-rain.png) |
 | 2026-12-31_04_资源与运行性能优化 | 资源分块、雨天渲染和多圈调度 | 已完成 | 2026-12-31 | [实测报告与画面对照](outputs/2026-12-31_04_资源与运行性能优化/性能对比.md) |
 | 2026-12-31_03_README与发布 | 重整驾驶指南、源码导航与可复现的验证记录 | 已完成 | 2026-12-31 | [快速开始](#快速开始) · [验证记录](#本次验证记录) |
 | 2026-12-31_02_模拟核心解耦 | 统一模拟时钟与状态、驾驶与物理解耦、赛道环境、赛事规则与整圈回放 | 已完成 | 2026-12-31 | [架构](#技术架构) · [模拟核心](src/simulation/runtime/SimulationKernel.ts) · [回归测试](tests/driving/simulation.ts) |
