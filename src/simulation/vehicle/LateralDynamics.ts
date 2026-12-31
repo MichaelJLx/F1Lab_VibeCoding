@@ -82,18 +82,8 @@ export class LateralDynamics {
  // Only the physical acceleration drives longitudinal load transfer.
  return Math.max(0,v+h*(this.acceleration+this.vy*this.yawRate));
  }
- step(h:number,v:number,curvature:number,previewCurvature:number){
+ integrate(h:number,v:number,curvature:number,command:number){
  const p=lateralParameters,L=p.frontArm+p.rearArm;
- // Both pursuit points already include the car's heading and offset.
- // Correct the residual once, with separate feedback for lateral slip
- // so the driver can unwind the rack before the rear axle settles.
- const beta=Math.atan2(this.vy,Math.max(v,1));
- const understeer=p.mass/L*(p.rearArm/p.frontStiffness-p.frontArm/p.rearStiffness);
- const look=8+v*.30;
- const error=Math.sin(this.headingError)+this.offset/look;
- const wantedCurvature=previewCurvature-(.9*error+1.4*Math.sin(beta))/look;
- const loadScale=Math.max(1,(p.mass*9.81+this.suspension.downforce)/(p.mass*9.81));
- const command=MathUtils.clamp(Math.atan(L*wantedCurvature)+understeer*v*v*wantedCurvature/loadScale-.095*(this.yawRate-v*wantedCurvature),-.60,.60);
  // Critically damped rack, bounded rate and acceleration. Same state drives visible wheels.
  const rackAcceleration=(command-this.steer)/(p.steerTime*p.steerTime)-2*this.steerVelocity/p.steerTime;
  this.steerVelocity=MathUtils.clamp(this.steerVelocity+MathUtils.clamp(rackAcceleration,-10,10)*h,-p.steerRate,p.steerRate);

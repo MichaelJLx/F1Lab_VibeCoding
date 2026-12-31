@@ -77,8 +77,9 @@ export class Scenery{
    this.worker=new Worker(new URL('./landscape.worker.ts',import.meta.url),{type:'module'});
    this.worker.onmessage=({data}:MessageEvent<Landscape>)=>{
      this.worker.terminate();
-     track.barriers.install(data.barriers);
-     track.surface.installShoulders(data.verge,data.shoulders);
+     if(this.disposed)return;
+     const {positions,indices}=data.verge;
+     track.installCollisionData({barriers:data.barriers,kinds:data.kinds,verge:{positions,indices},shoulders:data.shoulders});
      maps.then(result=>{if(!this.disposed)this.install(data,result);});
    };
    this.worker.postMessage(landscapeRoute(track));

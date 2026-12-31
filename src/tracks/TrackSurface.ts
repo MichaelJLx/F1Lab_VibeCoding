@@ -3,10 +3,7 @@ export type SurfaceMaterial='asphalt'|'pit'|'kerb';
 type Face={triangle:T.Triangle;material:SurfaceMaterial;junction:boolean;normal:T.Vector3};
 export type ShoulderMesh={positions:Float32Array;indices:Uint32Array};
 export type ShoulderIndex=Map<number,number[]>;
-// Local circuits fit well inside 65,536 eight-metre cells on each axis.
-// Numeric keys avoid string creation on every wheel and plank query.
-const cellKey=(x:number,z:number)=>x*65536+z;
-const pointKey=(p:T.Vector3)=>cellKey(Math.floor(p.x/8),Math.floor(p.z/8));
+import {cellKey,cellSize,pointKey,indexBounds} from './SpatialIndex';
 function heightOn(point:T.Vector3,{a,b,c}:T.Triangle,tolerance=1e-6){
  const x=point.x-a.x,z=point.z-a.z,bx=b.x-a.x,bz=b.z-a.z,cx=c.x-a.x,cz=c.z-a.z,det=bx*cz-bz*cx;
  if(Math.abs(det)<1e-8)return;
@@ -24,9 +21,7 @@ export class TrackSurface{
    const triangle=new T.Triangle(a,b,c),face={triangle,material,junction,normal:triangle.getNormal(new T.Vector3())};
    if(face.normal.y<0)face.normal.negate();
    const bounds=new T.Box3().setFromPoints([a,b,c]);
-   for(let x=Math.floor(bounds.min.x/8);x<=Math.floor(bounds.max.x/8);x++)for(let z=Math.floor(bounds.min.z/8);z<=Math.floor(bounds.max.z/8);z++){
-     const key=cellKey(x,z),cell=this.cells.get(key);if(cell)cell.push(face);else this.cells.set(key,[face]);
-   }
+   indexBounds(this.cells,face,bounds.min.x,bounds.max.x,bounds.min.z,bounds.max.z);
  }
  /** Returned hit is borrowed until the next query; copy it if retained. */
  query(point:T.Vector3,includeKerbs=true){
@@ -57,8 +52,8 @@ export class TrackSurface{
    const {indices,positions}=mesh,{a,b,c}=this.shoulderFace;
    for(let i=start;i<indices.length;i+=3){
      a.fromArray(positions,indices[i]*3);b.fromArray(positions,indices[i+1]*3);c.fromArray(positions,indices[i+2]*3);
-     for(let x=Math.floor(Math.min(a.x,b.x,c.x)/8);x<=Math.floor(Math.max(a.x,b.x,c.x)/8);x++)
-       for(let z=Math.floor(Math.min(a.z,b.z,c.z)/8);z<=Math.floor(Math.max(a.z,b.z,c.z)/8);z++){
+     for(let x=Math.floor(Math.min(a.x,b.x,c.x)/cellSize);x<=Math.floor(Math.max(a.x,b.x,c.x)/cellSize);x++)
+       for(let z=Math.floor(Math.min(a.z,b.z,c.z)/cellSize);z<=Math.floor(Math.max(a.z,b.z,c.z)/cellSize);z++){
          const key=cellKey(x,z),list=bins.get(key);
          if(list)list.push(i,grip);else bins.set(key,[i,grip]);
        }
@@ -108,7 +103,7 @@ export class TrackSurface{
  }
  junctionFaces(bounds:T.Box3){
    const result=new Set<T.Triangle>();
-   for(let x=Math.floor(bounds.min.x/8);x<=Math.floor(bounds.max.x/8);x++)for(let z=Math.floor(bounds.min.z/8);z<=Math.floor(bounds.max.z/8);z++)for(const face of this.cells.get(cellKey(x,z))??[])if(face.junction)result.add(face.triangle);
+   for(let x=Math.floor(bounds.min.x/cellSize);x<=Math.floor(bounds.max.x/cellSize);x++)for(let z=Math.floor(bounds.min.z/cellSize);z<=Math.floor(bounds.max.z/cellSize);z++)for(const face of this.cells.get(cellKey(x,z))??[])if(face.junction)result.add(face.triangle);
    return result;
  }
  onJunction(p:T.Vector3){
@@ -130,10 +125,7 @@ export function junctionGrade(rows:{s:number;left:T.Vector3;right:T.Vector3}[],e
      const a=rows[i-1][side],b=rows[i][side],edge=new T.Line3(a,b);
      const x0=Math.min(a.x,b.x)-reach,x1=Math.max(a.x,b.x)+reach;
      const z0=Math.min(a.z,b.z)-reach,z1=Math.max(a.z,b.z)+reach;
-     for(let x=Math.floor(x0/8);x<=Math.floor(x1/8);x++)for(let z=Math.floor(z0/8);z<=Math.floor(z1/8);z++){
-       const key=cellKey(x,z),bin=edges.get(key);
-       if(bin)bin.push(edge);else edges.set(key,[edge]);
-     }
+     indexBounds(edges,edge,x0,x1,z0,z1);
    }
  }
  return (p:T.Vector3,center=false)=>{

@@ -6,7 +6,7 @@ export type Route=Pick<Trackside,'ground'|'garage'|'splitPaddock'|'relief'|'kerb
 export type SurfaceBatch={footprint?:Float32Array;edgeDistances?:Float32Array;finish?:Uint8Array;positions:Float32Array;normals?:Float32Array;colors:Uint8Array;uv:Float32Array;indices:Uint32Array};
 type TextureData={pixels:Uint8Array;width:number;height:number};
 export type SceneryMaps={atlas:TextureData;crowns:TextureData};
-export type Landscape={woodland:Woodland;foliage:SurfaceBatch;terrain:SurfaceBatch;verge:SurfaceBatch;wall:SurfaceBatch;net:SurfaceBatch;barriers:Float32Array;shoulders:ShoulderIndex};
+export type Landscape={woodland:Woodland;foliage:SurfaceBatch;terrain:SurfaceBatch;verge:SurfaceBatch;wall:SurfaceBatch;net:SurfaceBatch;barriers:Float32Array;kinds:Uint8Array;shoulders:ShoulderIndex};
 
 // Match the existing pit fence posts at both ends of the La Source island.
 export function landscapeRoute(track:CircuitTrack):Route{

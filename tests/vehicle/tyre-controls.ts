@@ -7,6 +7,7 @@ import {type TyreCompound,nextCompound,tyreCompounds,tyreGrip} from '../../src/s
 import {nextPressureUnit,pressureReading,wheelReadings,wearColour} from '../../src/ui/controls/VehicleStatus';
 import {CircuitTrack} from '../../src/tracks/CircuitTrack';
 import {circuitData} from '../../src/tracks/CircuitRegistry';
+import {createSearch} from '../../src/simulation/runtime/Planning';
 import {Cruise} from '../../src/simulation/driving/Cruise';
 import {RacingLine} from '../../src/simulation/driving/RacingLine';
 import {tyreView} from '../../src/scene/vehicle/TyreView';
@@ -84,7 +85,7 @@ test('replacement preserves lap, car motion and tyre phase, resets wear and inva
  const track=new CircuitTrack(circuitData('be-1925'),false),line=new RacingLine(track,false),car=new Cruise(track,line);
  try{
   car.distance=2000;car.elapsed=22.5;car.speed=50;car.status='running';car.lap=2;car.wearEnabled=true;
-  const pose=car.pose().position.clone(),oldGeneration=(car as any).generation;
+  const pose=car.pose().position.clone(),oldGeneration=car.queue.generation;
   car.tyreCompound='hard';
   const hardPlan=[...car.speedPlan];car.tyreCompound='soft';
   assert.ok(car.speedPlan.some((v,i)=>v>hardPlan[i]+.1),'planner uses compound grip');
@@ -93,12 +94,12 @@ test('replacement preserves lap, car motion and tyre phase, resets wear and inva
   car.replaceTyres();
   assert.equal(car.distance,2000);assert.equal(car.elapsed,22.5);assert.equal(car.speed,50);assert.equal(car.lap,2);assert.equal(car.status,'running');assert.ok(car.pose().position.distanceTo(pose)<1e-8);
   for(const t of Object.values(car.dynamics.tyres)){assert.equal(t.compound,'hard');assert.equal(t.pressure,160);assert.equal(t.degradation,0);assert.equal(t.omega,123);assert.equal(t.angle,1.23);assert.ok(t.flatSpots.every(s=>s.depth===0));}
-  assert.ok((car as any).generation>oldGeneration);
+  assert.ok(car.queue.generation>oldGeneration);
   assert.ok(Object.values(car.snapshot().tyres!).every(t=>t.temperature===70));
   car.dynamics.tyres.RR.temperature=117;car.dynamics.tyres.RR.pressure=193;car.dynamics.tyres.RR.brakeHeat=1200;
   assert.equal(car.snapshot().tyres!.RR.temperature,117);
   let request:any;car.planWorker={postMessage(data:unknown){request=data;},terminate(){}} as unknown as Worker;
-  (car as any).stageNextLap();assert.equal(request.request.compound,'hard');assert.deepEqual(request.request.wear,[0,0,0,0]);
+  car.queue.stageNextLap();assert.equal(request.request.compound,'hard');assert.deepEqual(request.request.wear,[0,0,0,0]);
   assert.deepEqual(request.request.temperatures,[70,70,70,117]);
   assert.deepEqual(request.request.pressures,[160,160,160,193]);
   assert.deepEqual(request.request.brakeHeat,[0,0,0,1200]);
@@ -111,7 +112,7 @@ test('replacement preserves lap, car motion and tyre phase, resets wear and inva
 for(const id of ['be-1925','mx-1962'])test(id+' separates learning by compound, wear and energy settings',()=>{
  const track=new CircuitTrack(circuitData(id),false),line=new RacingLine(track,false),car=new Cruise(track,line);
  try{
-  const memory=()=>(car as any).memory;
+  const memory=()=>car.plan.learning.memory;
   const original=memory();
   car.wearEnabled=true;
   memory().recordSlide(4500,45);
@@ -144,13 +145,13 @@ test('each live weather switch samples speed and map direction independently wit
 test('session water, tyre heat and driver memory survive planning and reset without contaminating dry runs',()=>{
  const track=new CircuitTrack(circuitData('be-1925'),false),line=new RacingLine(track,false),car=new Cruise(track,line);
  try{
-  const memory=()=>car['memory'];
+  const memory=()=>car.plan.learning.memory;
   car.wearEnabled=true;
   const dry=memory(),drySpeed=[...car.speedPlan];
   dry.recordSlide(520,43);
   car.setCondition('windy','soft');
   assert.equal(memory().slides.length,0);
-  assert.ok(Math.max(...car['headwind'])>5 && Math.min(...car['headwind'])<-5);
+  assert.ok(Math.max(...car.plan.profile.headwind)>5 && Math.min(...car.plan.profile.headwind)<-5);
   assert.equal(recommendedTyre('damp','hard'),'intermediate');
   car.aeroZone=1;car.wingTravel=.8;
   car.setCondition('rain',recommendedTyre('rain',car.tyreCompound));
@@ -158,7 +159,7 @@ test('session water, tyre heat and driver memory survive planning and reset with
   assert.equal(car.wingTravel,.8);
   assert.equal(car.tyreCompound,'wet');
   assert.ok(car.speedPlan.some((v,i)=>v<drySpeed[i]-5));
-  assert.ok(car['headwind'].every(v=>v===0));
+  assert.ok(car.plan.profile.headwind.every(v=>v===0));
   car.reset();
   for(const tyre of Object.values(car.dynamics.tyres)){
    assert.equal(tyre.weather,conditions.rain);
@@ -168,20 +169,20 @@ test('session water, tyre heat and driver memory survive planning and reset with
   car.dynamics.tyres.FL.coreTemperature=49;
   let request:any;
   car.planWorker={postMessage(data:any){request=data.request;},terminate(){}} as unknown as Worker;
-  car['stageNextLap']();
+  car.queue.stageNextLap();
   assert.equal(request.condition,'rain');
   assert.deepEqual(request.cores,[49,40,40,40]);
   const wind=sampleWeather('windRain',()=>.25);
   car.setCondition('windRain','wet',wind);
-  car['stageNextLap']();
+  car.queue.stageNextLap();
   assert.equal(request.weather,wind);
-  assert.ok(Math.max(...car['headwind'])>6);
-  const worker=new Cruise(track,new RacingLine(track,false));
+  assert.ok(Math.max(...car.plan.profile.headwind)>6);
+  const workerLine=new RacingLine(track,false),worker=createSearch(track,workerLine);
   try{
     const planned=worker.planLap(structuredClone(request));
-    assert.deepEqual(worker.weather,wind);
+    assert.deepEqual(worker.plan.state.weather,wind);
     assert.ok(Math.max(...planned.headwind)>6);
-  }finally{worker.line.dispose();worker.dispose();}
+  }finally{workerLine.dispose();worker.plan.route.dispose();}
   car.tyreCompound='soft';
   assert.equal(car.weather,wind);
   assert.ok(car.dynamics.tyres.FL.waterGrip(60)<.5);

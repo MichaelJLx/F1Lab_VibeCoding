@@ -94,3 +94,22 @@ test('Spa migrates only its own line model and restores both approach speeds',()
    assert.equal(new DriverMemory('other',1,1).groups[0].time,12);
  }finally{delete (globalThis as {localStorage?:unknown}).localStorage;}
 });
+
+import {lineCandidates,selectTrial} from '../../src/simulation/driving/LineSearch';
+test('each circuit explores its own linked turns without leaking Spa corner numbers',()=>{
+ const best=[.2,.35,.4,.25];
+ const choices=lineCandidates(best,[{turn:1,last:2,start:100,end:250}]);
+ assert.ok(choices.some(row=>row[1]<.2&&row[2]>.8&&row[0]===best[0]));
+ assert.ok(choices.some(row=>row[2]<.2&&row[1]>.8&&row[3]===best[3]));
+ assert.deepEqual(best,[.2,.35,.4,.25]);
+ assert.equal(new Set(choices.map(row=>row.join(','))).size,choices.length);
+});
+test('predictive comparison keeps a measured incumbent under noise and rejects invalid shortcuts',()=>{
+ const baseline={...defaultStrategy(),valid:true,time:10,exit:144};
+ const nominal={...baseline,cut:.3,time:9.999};
+ const illegal={...baseline,cut:.8,time:8.4,valid:false};
+ const fast={...nominal,time:10.05,exit:167};
+ assert.equal(selectTrial([illegal,nominal,baseline],80,baseline),baseline);
+ assert.equal(selectTrial([illegal,nominal,baseline,fast],100,baseline),fast);
+ assert.equal(selectTrial([illegal],80),undefined);
+});

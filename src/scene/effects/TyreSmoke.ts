@@ -255,6 +255,10 @@ export class TyreSmoke{
      this.seeds[count]=p.seed;this.floors[count]=p.ground;count++;
    }
    this.geometry.instanceCount=count;this.mesh.visible=count>0;
-   if(count)for(const name of ['center','sweep','ground','size','alpha','seed'])this.geometry.attributes[name].needsUpdate=true;
+   if(count)for(const name of ['center','sweep','ground','size','alpha','seed']){
+     const attribute=this.geometry.attributes[name] as T.InstancedBufferAttribute;
+     attribute.clearUpdateRanges();attribute.addUpdateRange(0,count*attribute.itemSize);
+     attribute.needsUpdate=true;
+   }
  }
 }

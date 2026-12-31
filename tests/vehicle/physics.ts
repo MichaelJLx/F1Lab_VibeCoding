@@ -1,3 +1,4 @@
+import {steeringDemand} from '../../src/simulation/driving/DrivingAssists';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {densityAt,circuitDensity} from '../../src/simulation/vehicle/Atmosphere';
@@ -41,7 +42,7 @@ test('relative wind, air temperature and floor-edge clearance affect loads indep
  close(tail.downforce,0);assert.ok(tail.drag<0);
  const gust=(wind:number)=>{
    const car=new LateralDynamics();car.suspension.crosswind=wind;
-   car.longitudinalStep(h,55,0,0,0,0);car.step(h,55,0,0);
+   car.longitudinalStep(h,55,0,0,0,0);car.integrate(h,55,0,steeringDemand(car,55,0));
    return car;
  };
  const left=gust(-6),right=gust(6);
@@ -110,7 +111,7 @@ test('each tyre shares grip between braking and turning, including changing surf
  for(let i=0;i<240;i++){
    s.surfaceGrip.FL=i<80?1:.53;
    v=car.longitudinalStep(h,v,-7500,0,0,0);
-   car.step(h,v,.006,.006);
+   car.integrate(h,v,.006,steeringDemand(car,v,.006));
    for(const key of corners){
      const fx=car.wheelFx[key],fy=car['wheelFy'][key];
      if(Math.abs(fx)>500 && Math.abs(fy)>500)combined++;

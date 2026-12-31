@@ -16,6 +16,7 @@ import {LiveErsGauge,LiveVehicleStatus,LiveTiming,LivePartReadout,LiveHistory} f
 import {TelemetryStore,controlKey} from '../ui/telemetry/TelemetryStore';
 import {LapCount} from '../ui/timing/LapCount';
 import {TrackPicker,CircuitFlag} from '../ui/navigation/TrackPicker';
+import {bindDrivingKeys} from '../ui/controls/DrivingKeys';
 import type {CruiseSnapshot} from '../simulation/driving/Cruise';
 export function App(){const circuitData=useRef<CircuitData|null>(null),selection=useRef(0);const [telemetry]=useState(()=>new TelemetryStore());const [circuitId,setCircuitId]=useState<string|null>(null);const host=useRef<HTMLDivElement>(null),engine=useRef<Inspector|null>(null);const [laps,setLaps]=useState(1),[ready,setReady]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState<string|null>(null),[view,setView]=useState<View>(defaultView),[steer,setSteer]=useState(0),[trackPicker,setTrackPicker]=useState(false),[lineVisible,setLineVisible]=useState(true),[pace,setPace]=useState<"attack"|"steady">("attack"),[cruise,setCruise]=useState<CruiseSnapshot>({status:'idle',speed:0,progress:0,elapsed:0,distance:0});
 useEffect(()=>{if(!host.current||!circuitData.current||!circuitId)return;let e:Inspector;try{e=new Inspector(circuitData.current,host.current,()=>setReady(true),setSelected,setError,snapshot=>{telemetry.publish(snapshot);setCruise(old=>controlKey(old)===controlKey(snapshot)?old:snapshot);});engine.current=e;}catch{setError('暂时无法显示赛道，请刷新页面或更换浏览器后重试。');}return()=>{e?.dispose();engine.current=null;};},[circuitId!==null]);
@@ -70,6 +71,15 @@ async function chooseCircuit(id:string){
 const phaseLabel=cruise.phase==='in'?'进站圈':'出站圈';
 const gridAvailable=ready&&(cruise.status==='idle'||cruise.status==='complete');
 const manual=starting||reaction!==undefined;
+useEffect(()=>{
+ const e=engine.current;
+ if(!manual||!e)return;
+ if(historyOpen||trackPicker||review){
+   if(e.cruise.status==='running')e.toggleCruise();
+   return;
+ }
+ return bindDrivingKeys(e);
+},[manual,historyOpen,trackPicker,review,circuitId]);
 const stage=starting?(holding?'等待起步':'准备发车'):cruise.recovering?'冲出赛道 · 正在复位':cruise.invalidLap?'无效圈':cruise.status==='complete'?'已结束':cruise.status==='idle'?'待发车':cruise.phase==='timed'?'飞驰圈 '+cruise.lap+'/'+laps:phaseLabel;
 const statusLabel=cruise.status==='paused'?'暂停 · '+stage:stage;
 function prepareStart(fromGrid:boolean){
@@ -99,7 +109,7 @@ return <main className={`telemetry-hud console-layout${collapsed?' console-colla
 <span className="circuit-spec-value"><strong>{(circuit.length/1000).toFixed(3)}</strong><small>KM</small></span>
 <span className="circuit-spec-divider" aria-hidden="true"/>
 <span className="circuit-spec-value"><strong>{circuit.turns}</strong><small>TURNS</small></span>
-</div><Conditions value={condition} weather={engine.current?.cruise.weather} disabled={!ready||holding||review} change={changeCondition}/></div>
+</div><Conditions value={condition} store={telemetry} disabled={!ready||holding||review} change={changeCondition}/></div>
 <div className="header-actions"><Segments label="视角" value={view} disabled={!ready} change={camera} options={[["helmet","头盔"],["onboard","车载"],["hero","车尾"],["trackside","转播"]]}/>
 {<><div className="session-length" title={`最多 ${circuit.raceLaps} 圈`}><LapCount value={laps} maximum={circuit.raceLaps} locked={holding||cruise.status==='running'||cruise.status==='paused'} onChange={setLaps}/><small>/{circuit.raceLaps}</small></div><div className="playback-controls">
 <button className="run-button icon-button" disabled={!ready||starting} aria-label={cruise.status==='running'?'暂停':cruise.status==='paused'?'继续':'发车'} title={starting?'按住空格，熄灯后松开':cruise.status==='running'?'暂停':cruise.status==='paused'?'继续':'发车'} onClick={runCruise}><PlaybackIcon kind={cruise.status==='running'?'pause':'play'}/></button><button className="icon-button" disabled={!ready||(!starting&&cruise.status==='idle')} aria-label="重置赛车" title="重置赛车" onClick={resetCar}><PlaybackIcon kind="reset"/></button></div></>}
@@ -121,7 +131,7 @@ return <main className={`telemetry-hud console-layout${collapsed?' console-colla
  <LiveVehicleStatus store={telemetry} wearEnabled={tyreWear} unit={pressureUnit}/>
 </section>
 <section className="console-zone energy-zone" aria-label="驾驶策略">
- <h2>驾驶策略<Segments label="推进方式" value={pace} options={[["attack","极限"],["steady","稳健"]]} change={setPace} disabled={!ready}/></h2>
+ <h2>驾驶策略<Segments label="推进方式" value={pace} options={[["attack","极限"],["steady","稳健"]]} change={setPace} disabled={!ready||manual}/></h2>
  <div className="energy-switches">
   <Toggle on={energyUse} change={()=>setEnergyUse(v=>!v)} disabled={!ready}>ERS 消耗</Toggle>
   <Toggle on={tyreWear} change={()=>setTyreWear(v=>!v)} disabled={!ready}>轮胎磨损</Toggle>
@@ -145,11 +155,14 @@ return <main className={`telemetry-hud console-layout${collapsed?' console-colla
   }}/>
  {starting&&engine.current?<GridStart key={attempt} engine={engine.current} onHold={setHolding} onFault={()=>setCollapsed(false)}
   onLaunch={ms=>{setStarting(false);setReaction(Math.round(ms));}}/>:
- <div className="driver-state">{manual?'起步后由系统接管':'系统自动驾驶'}</div>}
+ manual?<div className="manual-keys" title="停车后按住 S 倒车，W 切回前进。按 R 回到赛道会使本圈无效。">
+  <span>W 油门 · S 刹车 / 倒车 · A D 转向</span>
+  <span>空格 离合 · R 复位 · Esc 暂停</span>
+ </div>:<div className="driver-state">系统驾驶 · {pace==='steady'?'稳健巡航':cruise.learnedLaps?'已学习 '+cruise.learnedLaps+' 圈':'逐圈学习'}</div>}
 </section>
 <section className="console-zone timing-zone" aria-label="圈速遥测"><h2>圈速遥测 <span>{!ready?'加载中':statusLabel}</span></h2>
 <LiveTiming store={telemetry} stage={stage}/>
-<div className="timing-actions"><button disabled={starting} aria-haspopup="dialog" onClick={()=>setHistoryOpen(true)}>圈速榜 ↗</button>{(engine.current?.cruise.reviews.length??0)>0&&<button onClick={()=>{if(cruise.status==='running')engine.current?.toggleCruise();setReview(true);}}>过弯回放</button>}{cruise.report&&<small title={`${turnNames[cruise.report.i]??'T'+(cruise.report.i+1)} · 出弯 ${cruise.report.exitDelta?.toFixed(0)??'—'} km/h`}>T{cruise.report.i+1} {cruise.report.delta===undefined?'—':(cruise.report.delta>=0?'+':'')+cruise.report.delta.toFixed(2)+' s'}</small>}</div></section>
+<div className="timing-actions"><button disabled={starting} aria-haspopup="dialog" onClick={()=>setHistoryOpen(true)}>圈速榜 ↗</button>{(engine.current?.cruise.reviews.length??0)>0&&<button onClick={()=>{if(cruise.status==='running')engine.current?.toggleCruise();setReview(true);}}>行车回放</button>}{cruise.report&&<small title={`${turnNames[cruise.report.i]??'T'+(cruise.report.i+1)} · 出弯 ${cruise.report.exitDelta?.toFixed(0)??'—'} km/h`}>T{cruise.report.i+1} {cruise.report.delta===undefined?'—':(cruise.report.delta>=0?'+':'')+cruise.report.delta.toFixed(2)+' s'}</small>}</div></section>
 </div>
 {historyOpen&&<div className="history-scrim" onClick={()=>setHistoryOpen(false)}><section className="history-dialog" role="dialog" aria-modal="true" aria-label="圈速榜" onClick={e=>e.stopPropagation()}><button className="close" aria-label="关闭圈速榜" autoFocus onClick={()=>setHistoryOpen(false)}>×</button><LiveHistory store={telemetry} names={turnNames}/></section></div>}
 {trackPicker&&<TrackPicker active={circuitId} error={error} onChoose={chooseCircuit} onClose={()=>setTrackPicker(false)}/>}</main>}

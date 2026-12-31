@@ -1,6 +1,6 @@
 import type {TyreCompound} from './TyreCompound';
 
-// Stationary session conditions. +X/+Z are the map axes, not the car axes.
+// Nominal weather presets. +X/+Z are the map axes, not the car axes.
 // Water is an effective film in mm, not a rainfall rate or a weather feed.
 export const conditions={
  dry:{label:'晴天',air:15,road:32,water:0,rain:0,windX:0,windZ:0},
@@ -11,7 +11,7 @@ export const conditions={
  windRain:{label:'大雨有风',air:14,road:16,water:1.15,rain:1,windX:6,windZ:-3},
 } as const;
 export type Condition=keyof typeof conditions;
-export type Weather=Omit<typeof conditions[Condition],'windX'|'windZ'>&Readonly<{windX:number;windZ:number}>;
+export type Weather=Readonly<{label:string;air:number;road:number;water:number;rain:number;windX:number;windZ:number;dynamic?:boolean}>;
 
 // Ranges in m/s. Draw once at the scene boundary. Headless benchmarks
 // use the nominal conditions above unless given an explicit realisation.
@@ -21,7 +21,7 @@ export const windRanges:Record<Condition,readonly [number,number]>={
 export function sampleWeather(id:Condition,random=Math.random):Weather{
  const [lo,hi]=windRanges[id];
  const speed=lo+(hi-lo)*random(),angle=2*Math.PI*random();
- return {...conditions[id],windX:speed*Math.sin(angle),windZ:-speed*Math.cos(angle)};
+ return {...conditions[id],dynamic:true,windX:speed*Math.sin(angle),windZ:-speed*Math.cos(angle)};
 }
 export function recommendedTyre(condition:Condition,current:TyreCompound):TyreCompound{
  if(conditions[condition].water>=conditions.rain.water)return 'wet';

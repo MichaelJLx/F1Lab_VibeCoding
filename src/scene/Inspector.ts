@@ -31,6 +31,8 @@ import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {Daylight} from './environment/Daylight';
+import {GpuTiming} from './GpuTiming';
+import {PhysicsClient} from '../simulation/runtime/PhysicsClient';
 import {CircuitSession} from '../app/CircuitSession';
 import type {CircuitData} from '../tracks/CircuitData';
 import {HelmetLook} from './camera/HelmetLook';
@@ -46,7 +48,7 @@ export class Inspector {
  onStartFrame?: (now:number)=>void;
  launch(reactionMs:number){
    if(!this.cruise.awaitingStart)return;
-   this.cruise.launchFromGrid(reactionMs);
+   this.cruise.launchFromGrid(reactionMs);this.physics.session('launch',reactionMs);
    this.last=performance.now();
    this.onCruise(this.cruise.snapshot());
  }
@@ -64,9 +66,18 @@ export class Inspector {
  private rainFrame=new RainFrame();
  private bodyWeather=new BodyWeather();
  private lcdTime=0;
+ private gpu:GpuTiming;
  private metrics={frames:0,elapsed:0,cpu:0,last:0};
  tyreViews:Partial<Record<Corner,ReturnType<typeof tyreView>>>={};
  private session:CircuitSession;
+ private physics:PhysicsClient;
+ private connectPhysics(){
+   this.motion=new CarMotion();
+   return new PhysicsClient(this.cruise,(stamp,step)=>{
+     this.motion.receive(this.cruise,stamp);
+     this.observeContact(this.cruise.pose(),step);
+   });
+ }
  get track(){return this.session.track;}get line(){return this.session.line;}get cruise(){return this.session.cruise;}
  scene=new T.Scene();camera=new T.PerspectiveCamera(40,1,.02,15000);
  renderer:T.WebGLRenderer;controls:OrbitControls;private daylight:Daylight;resize:ResizeObserver;
@@ -98,7 +109,7 @@ export class Inspector {
  private updateWheelLCD(sample?:ReviewFrame){
    const texture=this.wheelLCD;
    if(!texture)return;
-   const box=this.cruise.gearbox,speed=Math.round(sample?.speed??this.cruise.speed*3.6),rpm=Math.round(sample?.rpm??box.rpm),gear=sample?.gear??box.index+1;
+   const box=this.cruise.gearbox,speed=Math.round(sample?.speed??this.cruise.speed*3.6),rpm=Math.round(sample?.rpm??box.rpm),gear=sample?.gear??(this.cruise.manual&&this.cruise.player.reverse?-1:box.index+1);
    this.wheelRPM.value=sample?.rpm??box.rpm;
    const now=performance.now();if(!sample&&now-this.lcdTime<50)return;this.lcdTime=now;
    const lap=this.cruise,recorded=sample?.telemetry;
@@ -160,7 +171,7 @@ export class Inspector {
  private mirrorLampMaterials:T.MeshStandardMaterial[]=[];
  private rearLight=new RearLight();
  private rainLights=rainLights();
- private lightTime=0;
+ private previewTime=0;
  private rearLightState:RearLightState={time:0,running:false,consumption:false,pitLimited:false,speed:0,electricKw:0,energyRatio:1,deploymentAllowed:false,flying:false,brake:0,throttle:0};
  private roofDrag?:{id:number,x:number,y:number};
  private driver?:Driver;
@@ -177,8 +188,9 @@ export class Inspector {
  last=performance.now();lastTelemetry=0;ray=new T.Raycaster();pointer=new T.Vector2();down=[0,0];
  constructor(data:CircuitData,public host:HTMLDivElement,public onReady:()=>void,public onSelect:(key:string|null)=>void,public onError:(s:string)=>void,public onCruise:(s:CruiseSnapshot)=>void){
  this.session=new CircuitSession(data,undefined,true,sampleWeather('dry'));
- this.cruise.planWorker=new Worker(new URL('../simulation/driving/lap.worker.ts',import.meta.url),{type:'module'});
+ this.physics=this.connectPhysics();
  this.renderer=new T.WebGLRenderer({antialias:true,alpha:true});this.renderer.setClearColor('#FFFDF7',1);host.appendChild(this.renderer.domElement);
+ this.gpu=new GpuTiming(this.renderer.getContext() as WebGL2RenderingContext);
  this.daylight=new Daylight(this.renderer,this.scene);
  this.daylight.attach(this.track,this.cruise.racePath,this.cruise.weather.water);this.gantry=new StartGantry(this.track,this.daylight.direction);
  this.optics.prepareTrack();this.tyreSmoke.noise.value=this.optics.noise;
@@ -419,7 +431,7 @@ export class Inspector {
    this.onCruise(this.cruise.snapshot());
  }
  setTyreCompound(compound:TyreCompound){this.cruise.tyreCompound=compound;this.onCruise(this.cruise.snapshot());}
- replaceTyres(){this.cruise.replaceTyres();this.onCruise(this.cruise.snapshot());}
+ replaceTyres(){this.cruise.replaceTyres();this.physics.action('replace');this.onCruise(this.cruise.snapshot());}
  switchCircuit(data:CircuitData){
  this.resetDriver();this.optics.resetWeather();this.bodyWeather.reset();
  this.setAirflow(false);
@@ -427,12 +439,12 @@ export class Inspector {
    const next=new CircuitSession(data,this.session,true,sampleWeather(this.cruise.condition));
    this.daylight.attach(next.track,next.cruise.racePath,next.cruise.weather.water);this.gantry=new StartGantry(next.track,this.daylight.direction);
    this.optics.motion.bindWorld(next.track.group,next.track.road.material,this.daylight.light);
-   this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.session=next;
-   this.cruise.planWorker=new Worker(new URL('../simulation/driving/lap.worker.ts',import.meta.url),{type:'module'});
+   this.scene.remove(this.track.group,this.line.group);this.physics.dispose();this.session.dispose();this.session=next;
+   this.physics=this.connectPhysics();
    this.track.group.scale.setScalar(this.displayScale);this.line.group.scale.setScalar(this.displayScale);
    this.scene.add(this.track.group,this.line.group);
    this.select(null);
-   this.rearLight.reset();this.lightTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());
+   this.rearLight.reset();this.previewTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());
  }
  fit(){const {width,height}=this.host.getBoundingClientRect();if(!width||!height)return;this.viewportWidth=width;this.viewportHeight=height;this.camera.aspect=width/height;this.cockpitProjection();this.camera.updateProjectionMatrix();this.daylight.resize(width,height);this.renderer.setSize(width,height);}
  private motion=new CarMotion();
@@ -480,8 +492,12 @@ export class Inspector {
  this.chase.sync(this.car,this.camera,this.controls.target,this.displayScale,this.cruise.awaitingStart,0);
  this.controls.update();
  }
- toggleCruise(){if(!this.car)return;this.cruise.toggle();this.last=performance.now();this.onCruise(this.cruise.snapshot());}
- resetGrid(fromGrid=false){this.resetDriver();this.optics.resetWeather();this.bodyWeather.reset();this.gantry.set(0,false);this.sparks.clear();this.tyreSmoke.clear();this.steering=0;this.wingTravel=0;this.cruise.reset(fromGrid);for(const w of Object.values(this.wheels)){w.angle=0;w.steer=0;w.spin.quaternion.identity();w.pivot.rotation.y=0;}this.rearLight.reset();this.lightTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());}
+ controlsChanged(mask:number){this.cruise.player.mask=mask;this.physics.keys(mask);}
+ returnToRoad(){if(this.physics.active)this.physics.action('return');else this.cruise.returnToRoad();}
+ toggleCruise(){if(!this.car)return;this.controlsChanged(0);
+ if(this.cruise.status==='complete')this.resetGrid();
+ this.cruise.toggle();this.physics.session('toggle');this.last=performance.now();this.onCruise(this.cruise.snapshot());}
+ resetGrid(fromGrid=false){this.resetDriver();this.optics.resetWeather();this.bodyWeather.reset();this.gantry.set(0,false);this.sparks.clear();this.tyreSmoke.clear();this.steering=0;this.wingTravel=0;this.cruise.reset(fromGrid,fromGrid);this.physics.session('reset');for(const w of Object.values(this.wheels)){w.angle=0;w.steer=0;w.spin.quaternion.identity();w.pivot.rotation.y=0;}this.rearLight.reset();this.previewTime=0;this.placeCar();this.resetCamera();this.onCruise(this.cruise.snapshot());}
  select(key:string|null){this.selected=key;this.onSelect(key);}
  pointerDown=(e:PointerEvent)=>{this.down=[e.clientX,e.clientY];
  if((this.mode==='onboard'||this.mode==='helmet') && e.button===0 && !this.roofDrag){
@@ -516,7 +532,7 @@ export class Inspector {
    const wheel=this.wheels[key],car=this.car!;
    const patch=this.scratch.patch.set(wheel.base.x,0,wheel.base.z).applyQuaternion(car.quaternion)
      .addScaledVector(car.position,1/this.displayScale);
-   const surface=this.track.surface.query(patch);
+   const surface=this.track.surface.contact(patch);
    const up=this.scratch.roadUp.set(0,1,0);
    if(surface)up.copy(surface.normal).applyQuaternion(this.scratch.inverse.copy(car.quaternion).invert());
    const road=surface?(surface.height-patch.y)*surface.normal.y/Math.max(.5,up.y):-rootClearance;
@@ -537,7 +553,8 @@ export class Inspector {
  this.last=Math.max(timestamp,this.last);
  if(this.car){
    this.chase?.capture(this.car,this.camera,this.controls.target,this.displayScale);
-   this.cruise.tick(dt,this.observeContact,this.motion.capture);
+   if(this.physics.active)this.physics.configure();
+   else this.cruise.tick(dt,this.observeContact,this.motion.capture);
  }
  this.placeCar();
  const frame=this.motion.frame;
@@ -548,9 +565,9 @@ export class Inspector {
  const roof=pit===undefined?tunnel:pitTunnel,station=pit??this.track.wrap(drive.s);
  // A roof stops direct strikes. Retained water still moves and drains.
  const exposed=!roof||station<roof[0]||station>roof[1];
- // A shared active-time clock also advances during the off-track recovery hold.
- if(drive.status==='running'||!drive.energyEnabled)this.lightTime+=weatherDt;
- warning.time=this.lightTime;warning.running=drive.status==='running';warning.consumption=drive.energyEnabled;warning.pitLimited=drive.pitLimiterActive;
+ // Only the stationary preview animates independently of the simulation.
+ if(drive.status==='idle')this.previewTime+=weatherDt;
+ warning.time=drive.status==='idle'?this.previewTime:frame.time;warning.running=drive.status==='running';warning.consumption=drive.energyEnabled;warning.pitLimited=drive.pitLimiterActive;
  warning.speed=drive.speed;warning.electricKw=gearbox.electricKw;warning.energyRatio=gearbox.energy/energyWindow;warning.deploymentAllowed=gearbox.deploymentAllowed;
  warning.flying=drive.flying;warning.wet=drive.weather.water>0;warning.brake=gearbox.brake;warning.throttle=gearbox.throttle;
  const tail=drive.status==='paused'?this.rearLight.intensity:this.rearLight.update(warning),pulse=this.rearLight.frontIntensity;
@@ -615,7 +632,7 @@ export class Inspector {
    const rack=Math.abs(left+right)>1e-6?Math.atan(2/(1/Math.tan(left)+1/Math.tan(right))):0;
    this.steeringWheel.rotation.z=-T.MathUtils.clamp(10*rack,-Math.PI,Math.PI);
  }
- this.driver?.update(gearbox.index,!!this.onStartFrame,weatherDt,this.mode==='helmet');
+ this.driver?.update(gearbox.index,!!this.onStartFrame||drive.player.clutch,weatherDt,this.mode==='helmet');
  const distance=this.car?this.camera.position.distanceTo(this.car.position):0;
  // At long range the LCD is sub-pixel. Keep its separate shift LEDs live.
  this.wheelRPM.value=gearbox.rpm;
@@ -677,10 +694,17 @@ export class Inspector {
    this.bodyWeather.update(weatherDt,this.rainFrame,drive.weather,drive.dynamics,exposed,this.chassis.quaternion);
  }
  this.optics.weather(this.car,rain,weatherDt,this.rainFrame,exposed,drive.weather.water);
+ this.gpu.begin();
  const drawCalls=this.renderView(under);
+ this.gpu.end();
+ this.daylight.gpuMs=this.gpu.ms;
  const metrics=this.metrics;metrics.frames++;metrics.elapsed+=dt;metrics.cpu+=performance.now()-now;
  if(now-metrics.last>1000){
    const canvas=this.renderer.domElement;
+   canvas.dataset.gpuMs=this.gpu.ms?.toFixed(2)??'unsupported';
+   canvas.dataset.physics=this.physics.active?'worker':'local';
+   canvas.dataset.contacts=this.physics.wasm?'rapier+sat':'sat';
+   canvas.dataset.physicsMs=this.physics.cpu.toFixed(2);
    canvas.dataset.frameMs=(metrics.elapsed*1000/metrics.frames).toFixed(2);
    canvas.dataset.mainMs=(metrics.cpu/metrics.frames).toFixed(2);
    canvas.dataset.pixelRatio=String(this.renderer.getPixelRatio()*this.daylight.sceneScale);
@@ -758,5 +782,5 @@ export class Inspector {
    this.lcdTime=0;this.updateWheelLCD();this.cameraHousing?.setVisible(this.mode!=='onboard');this.renderView();
  }
  disposeObject(o:T.Object3D){const textures=new Set<T.Texture>();o.traverse(n=>{if(n instanceof T.SkinnedMesh)n.skeleton.dispose();if(n instanceof T.Mesh||n instanceof T.Line||n instanceof T.Points){n.geometry.dispose();for(const m of Array.isArray(n.material)?n.material:[n.material]){for(const value of Object.values(m))if(value instanceof T.Texture)textures.add(value);m.dispose();}}});for(const t of textures)t.dispose();}
- dispose(){this.endRoofDrag();window.removeEventListener('blur',this.cockpitBlur);this.renderer.domElement.removeEventListener('dblclick',this.helmetRecenter);this.flow?.dispose();this.pressure?.dispose();this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.mirrorFlash?.dispose();Object.values(this.tyreViews).forEach(v=>v.dispose());this.inkMap?.dispose();this.wheelLCD?.dispose();this.destroyed=true;cancelAnimationFrame(this.frame);this.resize.disconnect();this.controls.dispose();this.renderer.domElement.removeEventListener('pointerdown',this.pointerDown);this.renderer.domElement.removeEventListener('pointerup',this.pointerUp);this.renderer.domElement.removeEventListener('lostpointercapture',this.roofCancel);this.renderer.domElement.removeEventListener('pointercancel',this.roofCancel);this.renderer.domElement.removeEventListener('pointermove',this.roofMove);this.optics.dispose();this.daylight.dispose();this.disposeObject(this.scene);this.renderer.dispose();this.renderer.domElement.remove();}
+ dispose(){this.gpu.dispose();this.physics.dispose();this.endRoofDrag();window.removeEventListener('blur',this.cockpitBlur);this.renderer.domElement.removeEventListener('dblclick',this.helmetRecenter);this.flow?.dispose();this.pressure?.dispose();this.scene.remove(this.track.group,this.line.group);this.session.dispose();this.mirrorFlash?.dispose();Object.values(this.tyreViews).forEach(v=>v.dispose());this.inkMap?.dispose();this.wheelLCD?.dispose();this.destroyed=true;cancelAnimationFrame(this.frame);this.resize.disconnect();this.controls.dispose();this.renderer.domElement.removeEventListener('pointerdown',this.pointerDown);this.renderer.domElement.removeEventListener('pointerup',this.pointerUp);this.renderer.domElement.removeEventListener('lostpointercapture',this.roofCancel);this.renderer.domElement.removeEventListener('pointercancel',this.roofCancel);this.renderer.domElement.removeEventListener('pointermove',this.roofMove);this.optics.dispose();this.daylight.dispose();this.disposeObject(this.scene);this.renderer.dispose();this.renderer.domElement.remove();}
 }

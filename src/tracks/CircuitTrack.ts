@@ -5,7 +5,7 @@ import {drivingProfile} from './DrivingProfile';
 import {PitLane} from './PitLane';
 import * as T from 'three';
 import {addTrackBoards} from './BrakingBoards';
-import {TrackSurface,junctionGrade} from './TrackSurface';
+import {TrackSurface,junctionGrade,type ShoulderIndex,type ShoulderMesh} from './TrackSurface';
 import type {CircuitData} from './CircuitData';
 function kerbScale({taper,start,end}:CircuitData['kerbs'][number],s:number){
  return taper?taper.minimum+(1-taper.minimum)*T.MathUtils.smoothstep(Math.min(s-start,end-s),0,taper.distance):1;
@@ -18,7 +18,14 @@ function kerbWidth({width,widthProfile}:CircuitData['kerbs'][number],s:number){
  }
  return widthProfile[widthProfile.length-1][1];
 }
+export type CollisionData={barriers:Float32Array;kinds?:Uint8Array;verge:ShoulderMesh;shoulders:ShoulderIndex};
 export class CircuitTrack {
+ onCollisionData?:(data:CollisionData)=>void;
+ installCollisionData(data:CollisionData){
+   this.barriers.install(data.barriers,data.kinds);
+   this.surface.installShoulders(data.verge,data.shoulders);
+   this.onCollisionData?.(data);
+ }
  private spline?:RoadSpline;
  pit:PitLane;
  readonly surface=new TrackSurface();

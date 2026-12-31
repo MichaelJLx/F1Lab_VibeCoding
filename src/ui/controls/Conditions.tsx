@@ -1,3 +1,5 @@
+import {useSyncExternalStore} from 'react';
+import type {TelemetryStore} from '../telemetry/TelemetryStore';
 import {conditions,windRanges,type Weather,type Condition} from '../../simulation/vehicle/Conditions';
 
 const presets=Object.keys(conditions) as Condition[];
@@ -7,10 +9,11 @@ function description(id:Condition,weather?:Weather){
  const {label,air,road,water,windX,windZ}=weather??conditions[id];
  const wind=Math.hypot(windX,windZ);
  const flow=weather?wind.toFixed(1)+' m/s · 吹向 '+Math.round(direction(weather))%360+'°（地图上方为 0°，顺时针）':windRanges[id].join('–')+' m/s';
- const detail=' · 风速 '+flow+(water?' · 水膜 '+water+' mm':'');
+ const detail=' · 风速 '+flow+(water?' · 水膜 '+water.toFixed(2)+' mm':'');
  return label+' · 气温 '+air+'°C · 路温 '+road+'°C'+detail;
 }
-export function Conditions({value,weather,disabled,change}:{value:Condition;weather?:Weather;disabled:boolean;change:(id:Condition)=>void}){
+export function Conditions({value,store,disabled,change}:{value:Condition;store:TelemetryStore;disabled:boolean;change:(id:Condition)=>void}){
+ const weather=useSyncExternalStore(store.subscribe,store.getWeather,store.getWeather);
  const preset=conditions[value];
  return <label className="session-conditions" title={description(value,weather)+(disabled?' · 当前不可切换':' · 切换干湿路面时自动匹配轮胎')}>
    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.8">

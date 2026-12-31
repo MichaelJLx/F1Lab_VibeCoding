@@ -6,9 +6,10 @@ export class TelemetryStore{
  private value=idleSnapshot;
  private listeners=new Set<()=>void>();
  get=()=>this.value;
+ getWeather=()=>this.value.weather;
  subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};};
  publish(snapshot:CruiseSnapshot){this.value=snapshot;for(const listener of this.listeners)listener();}
 }
 export function useTelemetry(store:TelemetryStore){return useSyncExternalStore(store.subscribe,store.get,store.get);}
 /** Only discrete control changes should refresh the application shell. */
-export function controlKey(s:CruiseSnapshot){return [s.status,s.phase,s.lap,s.attempt,s.invalidLap,s.recovering,s.aeroZone,s.report?.i,s.report?.delta,Boolean(s.finishHold)].join('/');}
+export function controlKey(s:CruiseSnapshot){return [s.status,s.learnedLaps,s.phase,s.lap,s.attempt,s.invalidLap,s.recovering,s.aeroZone,s.report?.i,s.report?.delta,Boolean(s.finishHold)].join('/');}

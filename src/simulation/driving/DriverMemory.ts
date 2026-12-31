@@ -1,3 +1,4 @@
+import {readProfile,writeProfile} from './DriverStore';
 import type {GroupMemory,Strategy} from './LapLearning';
 // Relearn braking and traction after the gearing and thermal model update.
 // Past lap times are still loaded for comparison.
@@ -26,7 +27,7 @@ export class DriverMemory{
    this.groups=Array.from({length:groups},()=>({step:.2,clean:0,failed:false}));
    this.corners=Array.from({length:count},fresh);
    try{
-     const saved=JSON.parse(localStorage.getItem(this.storageKey)??'null');
+     const saved=JSON.parse(readProfile(this.storageKey)??'null');
      if(Array.isArray(saved?.laps))this.laps=saved.laps.slice(-60);
      if(saved?.physicsRevision!==physicsRevision || saved.revision!==revisionFor(this.storageKey) || saved?.corners?.length!==count)return;
      if(Array.isArray(saved.groups)&&saved.groups.length===groups)
@@ -47,5 +48,5 @@ export class DriverMemory{
    if(mark)Object.assign(mark,next);else this.slides.push(next);
    this.save();
  }
- save(){try{localStorage.setItem(this.storageKey,JSON.stringify({revision:revisionFor(this.storageKey),physicsRevision,groups:this.groups,corners:this.corners,laps:this.laps,slides:this.slides}));}catch{/* Keep the session in memory. */}}
+ save(){try{writeProfile(this.storageKey,JSON.stringify({revision:revisionFor(this.storageKey),physicsRevision,groups:this.groups,corners:this.corners,laps:this.laps,slides:this.slides}));}catch{/* Keep the session in memory. */}}
 }

@@ -80,5 +80,5 @@ export function GridStart(props:Props){
    };
  },[engine,clutch]);
  return <button ref={input} className="start-action" aria-live="polite" aria-keyshortcuts="Space"
-   aria-pressed={!!clutch.sequence} title="按住空格或此按钮，红灯全灭后松开。起步后系统接管。">{status}</button>;
+   aria-pressed={!!clutch.sequence} title="按住空格或此按钮，红灯全灭后松开。W 加速，S 制动，A / D 转向。">{status}</button>;
 }

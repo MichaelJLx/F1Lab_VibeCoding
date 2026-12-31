@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {SkidSparks} from '../../src/scene/effects/SkidSparks';
 import {Vector3} from 'three';
+import {createSearch} from '../../src/simulation/runtime/Planning';
 import {Cruise} from '../../src/simulation/driving/Cruise';
 import {DriverMemory} from '../../src/simulation/driving/DriverMemory';
 import {CircuitTrack} from '../../src/tracks/CircuitTrack';
@@ -40,26 +41,26 @@ test('old controller learning cannot impose stale braking limits; history surviv
 });
 
 test('brief yaw transients do not poison next-lap speeds; sustained incidents still do',()=>{
- const car=driver(),internal=car as any;car.distance=2330-circuit.grid.s;car.speed=45;
+ const car=driver();car.distance=2330-circuit.grid.s;car.speed=45;
  for(let frame=0;frame<20;frame++){
-   for(let i=0;i<12;i++)internal.observeIncident('oversteer',1/240);
-   internal.observeIncident(undefined,1/240);
+   for(let i=0;i<12;i++)car.plan.learning.observeIncident('oversteer',1/240);
+   car.plan.learning.observeIncident(undefined,1/240);
  }
- assert.equal(internal.memory.slides.length,0,'separate 50 ms transients must not accumulate');
- for(let i=0;i<60;i++)internal.observeIncident('oversteer',1/240);
- assert.equal(internal.memory.slides.length,1);
- assert.ok(Math.abs(internal.memory.slides[0].station-2330)<1e-8);
- assert.ok(internal.memory.slides[0].safeSpeed<45);
- car.reset();assert.equal(internal.incident,undefined);
+ assert.equal(car.plan.learning.memory.slides.length,0,'separate 50 ms transients must not accumulate');
+ for(let i=0;i<60;i++)car.plan.learning.observeIncident('oversteer',1/240);
+ assert.equal(car.plan.learning.memory.slides.length,1);
+ assert.ok(Math.abs(car.plan.learning.memory.slides[0].station-2330)<1e-8);
+ assert.ok(car.plan.learning.memory.slides[0].safeSpeed<45);
+ car.reset();assert.equal(car.plan.learning.incident,undefined);
 });
 
 test('cruise or reduced pace cannot write a low-speed racing constraint',()=>{
- const car=driver(),internal=car as any;car.speed=20;car.distance=1700-circuit.grid.s;
+ const car=driver();car.speed=20;car.distance=1700-circuit.grid.s;
  for(const limited of [true,false]){
    car.limitKmh=limited?60:Infinity;car.pace=limited?1:.94;
-   for(let i=0;i<240;i++)internal.observeIncident('oversteer',1/240);
+   for(let i=0;i<240;i++)car.plan.learning.observeIncident('oversteer',1/240);
  }
- assert.equal(internal.memory.slides.length,0);
+ assert.equal(car.plan.learning.memory.slides.length,0);
 });
 
 test('line visibility is independent scene visibility and leave driving bit-for-bit identical',()=>{
@@ -150,7 +151,7 @@ test('four wheels outside trigger recovery without refilling resources or counti
  for(let i=0;i<1200 && car.s<1840;i++){car.tick(1/60);assert.equal(car.recovering,false,'rejoin must not cause another recovery');}
  assert.ok(car.s>=1840,'smoothly rejoined the selected route');
  // Finish the invalid attempt; the next attempt must still be flying lap 1.
- (car as any).rejoin=undefined;runningAt(car,circuit.grid.s+track.length-.1,25);
+ car.race.rejoin=undefined;runningAt(car,circuit.grid.s+track.length-.1,25);
  for(let i=0;i<5&&car.invalidLap;i++)car.tick(1/60);
  assert.equal(car.invalidLap,false);assert.equal(car.lap,2);assert.equal(car.history.length,0);
  assert.equal(car.snapshot().validLaps,0);assert.equal(car.snapshot().lap,1);
@@ -171,41 +172,41 @@ test('deployment lock still permits physical braking recovery',()=>{
 });
 
 test('invalidating a lap discards stale worker results and plans a replacement valid lap',()=>{
- const car=driver(),internal=car as any;let request:any;
+ const car=driver();let request:any;
  car.planWorker={postMessage(message:any){request=message;}} as unknown as Worker;
- internal.stageNextLap();const stale=request;
+ car.queue.stageNextLap();const stale=request;
  assert.equal(stale.request.lap,3);
- internal.invalidateLap();
+ car.kernel.incidents.invalidate();
  car.planWorker.onmessage!({data:{generation:stale.generation,plan:{lap:3}}} as MessageEvent);
- assert.equal(internal.pendingPlan,undefined,'stale plan cannot be adopted after invalidation');
- internal.stageNextLap();assert.equal(request.request.lap,2,'retry the same effective flying-lap number');
+ assert.equal(car.queue.pendingPlan,undefined,'stale plan cannot be adopted after invalidation');
+ car.queue.stageNextLap();assert.equal(request.request.lap,2,'retry the same effective flying-lap number');
  assert.notEqual(request.generation,stale.generation);
  const out=driver();out.lap=1;out.invalidLap=true;
  out.planWorker={postMessage(message:any){request=message;}} as unknown as Worker;
- (out as any).stageNextLap();assert.equal(request.request.lap,2,'an invalid out-lap still prepares the first flying lap');
+ out.queue.stageNextLap();assert.equal(request.request.lap,2,'an invalid out-lap still prepares the first flying lap');
 });
 
 test('inside tyres on asphalt or kerb do not trigger recovery',()=>{
- const car=driver();runningAt(car,1700);const internal=car as any;
+ const car=driver();runningAt(car,1700);
  const center=car.racePath.getPoint(track.wrap(car.s)/track.length).sub(track.point(car.s));
  const side=track.point(car.s,1).sub(track.point(car.s)).normalize();
  car.dynamics.offset=track.width(car.s,1)-center.dot(side);
- assert.equal(internal.outsideRoad(car.pose()),false,'inside pair still supported');
- car.dynamics.offset+=3;assert.equal(internal.outsideRoad(car.pose()),true);
+ assert.equal(car.state.road.outsideRoad(car.pose()),false,'inside pair still supported');
+ car.dynamics.offset+=3;assert.equal(car.state.road.outsideRoad(car.pose()),true);
 });
 
 test('Spa distinguishes a legal straddle, a supported track-limit breach and a full excursion',()=>{
- const car=driver(),internal=car as any;
+ const car=driver();
  for(const [s,side] of [[230,-1],[2195,1]]){
    const pose=(d:number)=>track.pose(s,side*(track.width(s,side)+d));
    assert.ok(track.curbWidth(s,side)>.8);
-   assert.equal(internal.outsideRoad(pose(.25),true),false);
-   assert.equal(internal.outsideRoad(pose(1.13),true),true);
-   assert.equal(internal.outsideRoad(pose(1.13)),false);
-   assert.equal(internal.outsideRoad(pose(2.2)),true);
+   assert.equal(car.state.road.outsideRoad(pose(.25),true),false);
+   assert.equal(car.state.road.outsideRoad(pose(1.13),true),true);
+   assert.equal(car.state.road.outsideRoad(pose(1.13)),false);
+   assert.equal(car.state.road.outsideRoad(pose(2.2)),true);
  }
  runningAt(car,2195);
- car.pose=()=>track.pose(2195,track.width(2195,1)+1.13);
+ car.kernel.pose=()=>track.pose(2195,track.width(2195,1)+1.13);
  car.tick(1/240);
  assert.ok(car.invalidLap && !car.recovering);
  assert.equal(car.history.length,0);
@@ -214,7 +215,7 @@ test('Spa distinguishes a legal straddle, a supported track-limit breach and a f
 test('a pit-area recovery stays on the main road without snapping back across the divider',()=>{
  const car=driver();car.lap=1;runningAt(car,100);car.dynamics.offset=40;car.tick(1/60);
  assert.ok(car.recovering);
- const end=(car as any).rejoin.end;
+ const end=car.race.rejoin!.end;
  assert.ok(car.point(end-.01).distanceTo(car.point(end+.01))<.05);
  const expected=car.racePath.getPoint(track.wrap(circuit.grid.s+end)/track.length);
  assert.ok(car.point(end).distanceTo(expected)<1e-6);
@@ -243,37 +244,42 @@ test('skid sampling cannot change the driver, four suspension corners, ERS or ty
 });
 
 test('out, flying and in laps adopt prepared plans without resampling the road on the line',()=>{
- const car=driver(),planner=new Cruise(track,new RacingLine(track,false));
+ const car=driver(),line=new RacingLine(track,false),planner=createSearch(track,line);
  // Only step across the seam. Skip the search, retain the planner, message
  // copy, surface sampling and live timer used during a real handoff.
  car.lapCount=2;
- planner.nextPath=()=>planner.setPath((planner as any).weights);
- (planner as any).compareCorners=()=>{};
- const internal=car as any;
+ planner.nextPath=()=>planner.plan.route.setPath(planner.plan.route.weights);
+ planner.compareCorners=()=>{};
+
  let message:any;
  car.planWorker={postMessage(m:unknown){message=structuredClone(m);},terminate(){}} as unknown as Worker;
- car.setPath=()=>assert.fail('rebuilt path at the line');
- car.buildSpeedPlan=()=>assert.fail('rebuilt unchanged speed plan at the line');
+ car.plan.route.setPath=()=>assert.fail('rebuilt path at the line');
+ car.plan.profile.buildSpeedPlan=()=>assert.fail('rebuilt unchanged speed plan at the line');
  (car.line as any).samplePositions=()=>assert.fail('sampled display mesh on the main thread');
  try{
    for(const lap of [1,2,3]){
      car.lap=lap;car.status='running';car.distance=track.length-.05;
      car.elapsed=lap===1?0:90;car.splits=lap===1?[]:[30,60];
-     car.speed=40;internal.accumulator=0;
+     car.speed=40;car.accumulator=0;
      car.dynamics.reset();
      for(const tyre of Object.values(car.dynamics.tyres))tyre.omega=car.speed/tyre.radius;
-     internal.stageNextLap();
+     car.queue.stageNextLap();
      const plan=planner.planLap(message.request);
      assert.ok(plan.display);
      car.planWorker.onmessage!({data:{generation:message.generation,plan:structuredClone(plan)}} as MessageEvent);
      car.tick(1/60);
      assert.equal(car.lap,lap+1);
      assert.equal(car.history.length,lap-1);
-     assert.ok(car.distance>=0 && car.distance<1 && car.elapsed<.02);
+     assert.ok(car.distance>0 && car.distance<1 && car.elapsed<.02);
+     if(lap>1){
+       const untilLine=car.history.at(-1)![2]-90;
+       assert.ok(untilLine>0 && untilLine<1/240);
+       if(car.flying)assert.ok(Math.abs(untilLine+car.elapsed-1/60)<1e-9);
+     }
      assert.deepEqual(car.line.mesh.geometry.getAttribute('position').array,plan.display);
      assert.deepEqual(car.speedPlan,plan.speed);
    }
- }finally{car.dispose();car.line.dispose();planner.dispose();planner.line.dispose();}
+ }finally{car.dispose();car.line.dispose();planner.plan.route.dispose();line.dispose();}
 });
 
 test('refreshing tyre wear on prepared curvature matches a full plan',()=>{

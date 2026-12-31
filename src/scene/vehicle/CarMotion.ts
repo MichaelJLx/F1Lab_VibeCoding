@@ -28,6 +28,14 @@ class Sample {
 export class CarMotion {
  private before=new Sample();
  private step=0;
+ private prior=new Sample();
+ private latest=new Sample();
+ private stamp=0;
+ receive(drive:Cruise,stamp:number){
+   const sample=this.prior;this.prior=this.latest;this.latest=sample;
+   sample.read(drive,drive.pose());
+   this.stamp=stamp;
+ }
  readonly frame=new Sample();
 
  // Called after the fixed-step clock advances but before the forces are applied.
@@ -37,15 +45,19 @@ export class CarMotion {
  };
 
  sample(drive:Cruise){
-   const a=this.before,b=this.frame;
+   const remote=!!drive.remotePose;
+   const a=remote?this.prior:this.before,b=this.frame;
    b.read(drive,drive.pose());
-   if(!this.step || a.time!==b.time || drive.recovering ||
+   const gap=b.time-a.time;
+   if((remote ? gap<=0 || gap>.05 || a.position.distanceToSquared(b.position)>25 || drive.status!=='running'
+       : !this.step || a.time!==b.time) || drive.recovering ||
       (drive.status!=='running' && drive.status!=='paused')){
      this.step=0;
      return b;
    }
-   const lag=MathUtils.clamp(1-drive.accumulator/this.step,0,1);
-   b.time-=lag*this.step;
+   const lag=remote?MathUtils.clamp((.009-(performance.now()-this.stamp)/1000)/gap,0,1)
+     :MathUtils.clamp(1-drive.accumulator/this.step,0,1);
+   b.time-=lag*(remote?gap:this.step);
    b.position.lerp(a.position,lag);b.quaternion.slerp(a.quaternion,lag);
    b.height=MathUtils.lerp(b.height,a.height,lag);
    b.pitch=MathUtils.lerp(b.pitch,a.pitch,lag);

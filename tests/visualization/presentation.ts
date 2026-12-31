@@ -1215,7 +1215,26 @@ test('changing circuit plans with the new wind and retains tyre and driving opti
    assert.equal(car.condition,'windRain');assert.equal(car.weather,weather);
    assert.equal(car.tyreCompound,'wet');assert.ok(car.wearEnabled&&car.energyEnabled);
    assert.equal(car.dynamics.tyres.FL.weather,weather);
-   assert.ok(Math.max(...car['headwind'])>7.5);
+   assert.ok(Math.max(...car.plan.profile.headwind)>7.5);
    assert.equal(first.weather,conditions.windRain);
  }finally{next?.dispose();previous.dispose();}
+});
+
+import {GpuTiming} from '../../src/scene/GpuTiming';
+test('GPU sampling never reads a pending result and drops disjoint samples',()=>{
+ let ready=false,disjoint=false,allocated=0,reads=0;
+ const gl={
+   getExtension:()=>({TIME_ELAPSED_EXT:1,GPU_DISJOINT_EXT:2}),
+   getParameter:()=>disjoint,isContextLost:()=>false,
+   createQuery(){allocated++;return {};},
+   deleteQuery(){allocated--;},beginQuery(){},endQuery(){},
+   QUERY_RESULT:1,QUERY_RESULT_AVAILABLE:0,
+   getQueryParameter(_:unknown,key:number){if(!key)return ready;reads++;return 8e6;}
+ } as unknown as WebGL2RenderingContext;
+ const timer=new GpuTiming(gl);
+ function frames(){for(let i=0;i<12;i++){timer.begin();timer.end();}}
+ frames();frames();assert.equal(reads,0);assert.equal(allocated,1);
+ ready=true;frames();assert.equal(timer.ms,8);
+ disjoint=true;frames();assert.equal(timer.ms,undefined);assert.equal(reads,1);
+ timer.dispose();assert.equal(allocated,0);
 });

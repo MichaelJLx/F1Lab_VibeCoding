@@ -1,3 +1,4 @@
+import {barrierKind} from '../../tracks/VehicleSweep';
 import {wallFinish,vergeFinish} from '../../tracks/SurfaceMaterial';
 import {BufferAttribute,BufferGeometry,Color,Line3,MathUtils,ShapeUtils,Vector2,Vector3} from 'three';
 import {junctionGrade,TrackSurface} from '../../tracks/TrackSurface';
@@ -111,7 +112,7 @@ const asphalt=0x67686a,serviceRoad=0x797b7c;
 export function build({id,tunnel,stands=[],roadVertices,roadStations,pitVertices,kerbVertices,nodes,pit,length,entry,divider,pitWall,pitTunnel,pitRamp,left,right,halfWidth,garage,ground,relief,kerbColors,splitPaddock:split=false}:Route):Landscape{
  const cuts=roadCuts(roadVertices,pitVertices,kerbVertices);
  const terrain=new Surface(),verge=new Surface(cuts,true),wall=new Surface(undefined,true),net=new Surface();
- const barriers:number[]=[];
+ const barriers:number[]=[],kinds:number[]=[];
  const panelFoot=new Line3(),runoffEdge=new Line3();
  const corridor=new TrackSurface();
  const openings:Vector3[][]=[];
@@ -124,12 +125,14 @@ export function build({id,tunnel,stands=[],roadVertices,roadStations,pitVertices
    verge.finish=finish;
    verge.quad(a,b,c,d,color,scale);
    verge.finish=vergeFinish.paving;
-   if(start<verge.indices.length && cuts.withinReach(a,b))
+   // Free driving can traverse all runoff strips up to the wall.
+   if(start<verge.indices.length)
      cuts.indexShoulder(shoulders,verge,start,grip);
  }
- function barrier(a:Vector3,b:Vector3,backA:Vector3,backB:Vector3,height:number){
+ function barrier(a:Vector3,b:Vector3,backA:Vector3,backB:Vector3,height:number,kind:keyof typeof barrierKind='concrete'){
    const u=a.clone().lerp(backA,.5),v=b.clone().lerp(backB,.5);
-   if(cuts.withinReach(u,v))barriers.push(u.x,u.y,u.z,v.x,v.y,v.z,
+   kinds.push(barrierKind[kind]);
+   barriers.push(u.x,u.y,u.z,v.x,v.y,v.z,
      (a.distanceTo(backA)+b.distanceTo(backB))*.25,height);
  }
  const n=nodes.length;
@@ -605,10 +608,10 @@ export function build({id,tunnel,stands=[],roadVertices,roadStations,pitVertices
        const lowA=a.back.clone().setY(a.shared?.lower??a.back.y),lowB=b.back.clone().setY(b.shared?.lower??b.back.y);
        const frontA=p[3].clone().setY(lowA.y),frontB=q[3].clone().setY(lowB.y);
        const drop=Math.max(a.back.y-lowA.y,b.back.y-lowB.y);
-       barrier(frontA,frontB,lowA,lowB,Math.max(h,hB)+drop);
+       barrier(frontA,frontB,lowA,lowB,Math.max(h,hB)+drop,tyre?'tyres':a.kind);
        wall.quad(lowA,lowB,rearA,rearB,color,1,.8);
      }else{
-       barrier(p[3],q[3],a.back,b.back,Math.max(h,hB));
+       barrier(p[3],q[3],a.back,b.back,Math.max(h,hB),tyre?'tyres':a.kind);
        wall.quad(a.back,b.back,rearA,rearB,color,1,.8);
      }
      wall.panel(p[3],q[3],topA,topB,color,face,wallU);
@@ -818,11 +821,11 @@ export function build({id,tunnel,stands=[],roadVertices,roadStations,pitVertices
    if(s>=garage.start&&s<=garage.end)roofs.push(new Vector3().fromArray(pit[i]));
  }
  const woods=woodland(banks,roofs,origin,p=>!!corridor.query(p)||cuts.withinReach(p,p,6),ground,split);
- return {terrain:land,woodland:woods,foliage:treeFootprints(roadside(ground,split,land,dist,size)),verge:verge.pack(),wall:wall.pack(),net:net.pack(),barriers:new Float32Array(barriers),shoulders};
+ return {terrain:land,woodland:woods,foliage:treeFootprints(roadside(ground,split,land,dist,size)),verge:verge.pack(),wall:wall.pack(),net:net.pack(),barriers:new Float32Array(barriers),kinds:new Uint8Array(kinds),shoulders};
 }
 if(typeof self!=='undefined')self.onmessage=({data}:MessageEvent<Route>)=>{
  const result=build(data);
- const transfer:Transferable[]=[result.barriers.buffer];
+ const transfer:Transferable[]=[result.barriers.buffer,result.kinds.buffer];
  transfer.push(result.woodland.shelter.buffer);
  for(const mesh of [result.woodland.grove,result.terrain,result.foliage,result.verge,result.wall,result.net])for(const a of Object.values(mesh))transfer.push(a.buffer);
  self.postMessage(result,{transfer});
