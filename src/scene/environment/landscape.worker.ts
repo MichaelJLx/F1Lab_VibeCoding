@@ -1,7 +1,8 @@
+import {tileSurface} from './SurfaceTiles';
 import {barrierKind} from '../../tracks/VehicleSweep';
 import {wallFinish,vergeFinish} from '../../tracks/SurfaceMaterial';
 import {BufferAttribute,BufferGeometry,Color,Line3,MathUtils,ShapeUtils,Vector2,Vector3} from 'three';
-import {junctionGrade,TrackSurface} from '../../tracks/TrackSurface';
+import {junctionGrade,TrackSurface,packShoulders} from '../../tracks/TrackSurface';
 import {woodland,treeFootprints,type Bank} from './SpaWoodland';
 import {roadside} from './Roadside';
 import {clipVerge,roadCuts} from './RoadCut';
@@ -827,6 +828,17 @@ if(typeof self!=='undefined')self.onmessage=({data}:MessageEvent<Route>)=>{
  const result=build(data);
  const transfer:Transferable[]=[result.barriers.buffer,result.kinds.buffer];
  transfer.push(result.woodland.shelter.buffer);
- for(const mesh of [result.woodland.grove,result.terrain,result.foliage,result.verge,result.wall,result.net])for(const a of Object.values(mesh))transfer.push(a.buffer);
- self.postMessage(result,{transfer});
+ for(const mesh of [result.woodland.grove,result.terrain,result.foliage,result.verge,result.wall,result.net]){
+   // The collision index refers to the original verge triangle order.
+   if(mesh.indices.length>=30000){
+     const {indices,tiles}=tileSurface(mesh.positions,mesh.indices);
+     mesh.tiles=tiles;
+     if(mesh===result.verge)mesh.renderIndices=indices;
+     else mesh.indices=indices;
+   }
+   for(const a of Object.values(mesh))if(ArrayBuffer.isView(a))transfer.push(a.buffer as ArrayBuffer);
+ }
+ const shoulders=packShoulders(result.shoulders);
+ transfer.push(shoulders.buffer);
+ self.postMessage({...result,shoulders},{transfer});
 };

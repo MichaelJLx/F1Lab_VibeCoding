@@ -11,6 +11,7 @@ import { wetPowerLimit } from './DrivingAssists';
 import type { SimulationState } from '../runtime/SimulationState';
 import type { Trajectory } from './Trajectory';
 import type { DriverMemory } from './DriverMemory';
+const iterations = 12;
 const topSpeed = 110; // m/s, search bound only. The forward pass solves the power limit.
 
 export class SpeedPlan {
@@ -24,6 +25,7 @@ export class SpeedPlan {
   pathLengths: number[] = [];
   speedPlan: number[] = [];
   planStep = 5;
+  private speedSamples?: Float64Array;
 
   constructor(
     readonly state: SimulationState,
@@ -61,7 +63,12 @@ export class SpeedPlan {
         this.gradeCurve[i]
     );
   }
-  buildSpeedPlan(reuseGeometry = false) {
+  // The worker can precompute load sensitivity for the final path. Never
+  // cache grip, water-film loss, braking margins or the resulting speeds.
+  createLoadTable() {
+    return new Float64Array(Math.ceil(this.state.track.length / 5) * iterations * 4);
+  }
+  buildSpeedPlan(reuseGeometry = false, loadTable?: Float64Array) {
     const n = Math.ceil(this.state.track.length / 5);
     this.planStep = this.state.track.length / n;
     const speeds = this.speedPlan,
@@ -87,7 +94,21 @@ export class SpeedPlan {
     // Estimated lateral acceleration envelope (m/s²), shared by every corner.
     const frontShare = lateralParameters.rearArm / (lateralParameters.frontArm + lateralParameters.rearArm);
     const wheelbase = lateralParameters.frontArm + lateralParameters.rearArm;
-    const envelope = (v: number, opening: number, i: number, ax = 0) => {
+    const referenceF = (mass * 9.81 * frontShare) / 2;
+    const referenceR = (mass * 9.81 * (1-frontShare)) / 2;
+    const safetyMargin = (v: number) => {
+      const mid = T.MathUtils.smoothstep(v, 29, 45) * (1 - T.MathUtils.smoothstep(v, 58, 75));
+      return (this.state.race.timed ? 0.84 + 0.065 * T.MathUtils.smoothstep(v, 22, 60) + 0.02 * mid : 0.84) *
+        (water ? 0.94 : 1);
+    };
+    // Bisection visits a discrete set of exactly representable speeds. The
+    // same speed at different stations has identical tyre film and margin
+    // only within this build. Clear before using any new tyre/weather state.
+    const divisions = 1 << iterations;
+    const samples = reuseGeometry && loadTable && this.state.race.timed
+      ? (this.speedSamples ??= new Float64Array(divisions * 3)) : undefined;
+    samples?.fill(0);
+    const envelope = (v: number, opening: number, i: number, ax = 0, save = -1) => {
       const vertical = this.verticalCurve[i],
         density = this.densityCurve[i];
       const normal = mass * (9.81 + T.MathUtils.clamp(v * v * vertical, -7, 10));
@@ -115,12 +136,17 @@ export class SpeedPlan {
         beta,
         density
       );
-      const midSpeed = T.MathUtils.smoothstep(v, 29, 45) * (1 - T.MathUtils.smoothstep(v, 58, 75));
-      const margin =
-        (this.state.race.timed ? 0.84 + 0.065 * T.MathUtils.smoothstep(v, 22, 60) + 0.02 * midSpeed : 0.84) *
-        (water ? 0.94 : 1);
+      const margin = safetyMargin(v);
       const frontFilm = water ? Math.min(FL.waterGrip(v), FR.waterGrip(v)) : 1;
       const rearFilm = water ? Math.min(RL.waterGrip(v), RR.waterGrip(v)) : 1;
+      if (loadTable && save >= 0) {
+        const loadF = normal * frontShare - transfer + aero.frontDownforce;
+        const loadR = normal * (1 - frontShare) + transfer + aero.rearDownforce;
+        loadTable[save] = v;
+        loadTable[save+1] = opening;
+        loadTable[save+2] = Math.pow(Math.max(0,loadF/2)/referenceF,suspensionParameters.loadExponent);
+        loadTable[save+3] = Math.pow(Math.max(0,loadR/2)/referenceR,suspensionParameters.loadExponent);
+      }
       const axle = (share: number, load: number, grip: number) =>
         (2 * tyreCapacity(load / 2, (mass * 9.81 * share) / 2, grip) * margin) / mass;
       const front = axle(frontShare, normal * frontShare - transfer + aero.frontDownforce, frontGrip * frontFilm);
@@ -177,9 +203,23 @@ export class SpeedPlan {
       openings[i] = wingOpening(travel);
       let lo = 0,
         hi = topSpeed;
-      for (let j = 0; j < 12; j++) {
-        const v = (hi + lo) / 2;
-        const capacity = envelope(v, openings[i], i).lateral;
+      for (let j = 0; j < iterations; j++) {
+        const v = (hi + lo) / 2, at = (i*iterations+j)*4;
+        let capacity: number;
+        if (samples && loadTable && loadTable[at] === v && loadTable[at+1] === openings[i]) {
+          // This station, speed and wing position were solved on the same
+          // geometry and wind arrays. Divergent bisection paths fall through.
+          const jv = ((v * divisions) / topSpeed) * 3;
+          if (!samples[jv]) {
+            samples[jv] = safetyMargin(v);
+            samples[jv + 1] = frontGrip * (water ? Math.min(FL.waterGrip(v), FR.waterGrip(v)) : 1);
+            samples[jv + 2] = rearGrip * (water ? Math.min(RL.waterGrip(v), RR.waterGrip(v)) : 1);
+          }
+          const margin = samples[jv];
+          const front = (2 * (samples[jv+1] * referenceF * loadTable[at+2]) * margin) / mass;
+          const rear = (2 * (samples[jv+2] * referenceR * loadTable[at+3]) * margin) / mass;
+          capacity = Math.min(front/frontShare,rear/(1-frontShare));
+        } else capacity = envelope(v, openings[i], i, 0, loadTable && !reuseGeometry ? at : -1).lateral;
         if (k * v * v <= capacity) lo = v;
         else hi = v;
       }

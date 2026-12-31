@@ -1,3 +1,4 @@
+import { packPath } from '../driving/PathSampler';
 import { Vector3 } from 'three';
 import { CircuitTrack } from '../../tracks/CircuitTrack';
 import { loadCircuit } from '../../tracks/CircuitLoader';
@@ -20,6 +21,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 const buffers: Float64Array[] = [];
 const waiting: Request[] = [];
 let forceFrame = false;
+let publishedRows: ReturnType<Cruise['snapshot']>['timingRows'];
 function publish(force = false) {
   const values = buffers.pop();
   if (!values) {
@@ -29,7 +31,12 @@ function publish(force = false) {
   frame.sync(drive, values, false);
   const stamp = performance.now();
   const snapshot = force || stamp - hud >= 80 ? drive.snapshot() : undefined;
-  if (snapshot) hud = stamp;
+  if (snapshot) {
+    hud = stamp;
+    // Session changes always send a full baseline, including after dropped frames.
+    if (!force && publishedRows === snapshot.timingRows) snapshot.timingRows = undefined;
+    else publishedRows = snapshot.timingRows;
+  }
   const clip = drive.reviews.at(-1);
   const fresh = clip && clip.lap !== review ? clip : undefined;
   if (fresh) review = fresh.lap;
@@ -123,17 +130,18 @@ async function init(msg: Extract<Request, { kind: 'init' }>) {
   // draped vertices so presentation never rebuilds a full lap at the seam.
   drive.line.mesh.visible = true;
   drive.onPlan = (display) => {
+    const points = packPath(drive.racePath);
     send(
       {
         kind: 'plan',
         epoch,
         lap: drive.lap,
-        points: drive.racePath.points.map((v) => v.toArray()),
+        points,
         speeds: drive.speedPlan,
         lengths: drive.pathLengths,
         display,
       },
-      display ? [display.buffer] : []
+      display ? [points.buffer, display.buffer] : [points.buffer]
     );
   };
   frame = new Frame(drive);

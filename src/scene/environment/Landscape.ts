@@ -1,9 +1,10 @@
+import type {Tile} from './SurfaceTiles';
 import type {Woodland} from './SpaWoodland';
 import type {Trackside,TracksideProfile} from '../../tracks/CircuitData';
 import type {CircuitTrack} from '../../tracks/CircuitTrack';
 import type {ShoulderIndex} from '../../tracks/TrackSurface';
 export type Route=Pick<Trackside,'ground'|'garage'|'splitPaddock'|'relief'|'kerbColors'|'pitTunnel'|'pitRamp'|'tunnel'> & {stands?:Trackside['stands'];id:string;roadVertices:Float32Array;roadStations:Float32Array;kerbVertices:Float32Array;pitVertices:Float32Array;halfWidth:number;left:TracksideProfile;right:TracksideProfile;length:number;nodes:number[][];pit:number[][];entry:number;divider:number[][];pitWall:number[][]};
-export type SurfaceBatch={footprint?:Float32Array;edgeDistances?:Float32Array;finish?:Uint8Array;positions:Float32Array;normals?:Float32Array;colors:Uint8Array;uv:Float32Array;indices:Uint32Array};
+export type SurfaceBatch={tiles?:Tile[];renderIndices?:Uint32Array;footprint?:Float32Array;edgeDistances?:Float32Array;finish?:Uint8Array;positions:Float32Array;normals?:Float32Array;colors:Uint8Array;uv:Float32Array;indices:Uint32Array};
 type TextureData={pixels:Uint8Array;width:number;height:number};
 export type SceneryMaps={atlas:TextureData;crowns:TextureData};
 export type Landscape={woodland:Woodland;foliage:SurfaceBatch;terrain:SurfaceBatch;verge:SurfaceBatch;wall:SurfaceBatch;net:SurfaceBatch;barriers:Float32Array;kinds:Uint8Array;shoulders:ShoulderIndex};

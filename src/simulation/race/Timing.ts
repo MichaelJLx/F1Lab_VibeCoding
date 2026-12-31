@@ -41,6 +41,7 @@ export class Timing {
   private stamps: number[] = [0];
   finishHold = 0;
   reset() {
+    this.cached = undefined;
     this.history = [];
     this.regionHistory = [];
     this.bestStamps = [];
@@ -82,7 +83,21 @@ export class Timing {
     this.finishHold = 4;
     return true;
   }
+  private cached?: {
+    history: number[][];
+    count: number;
+    lastRegion?: RegionResult[];
+    running: boolean;
+    first?: number;
+    second?: number;
+    rows: LapTiming[];
+  };
   rows(running: boolean) {
+    // Completed laps are append-only. The current lap changes only at sector gates.
+    const { history, splits } = this;
+    const count = history.length, lastRegion = this.regionHistory.at(-1), c = this.cached;
+    if (c && c.history === history && c.count === count && c.lastRegion === lastRegion &&
+        c.running === running && c.first === splits[0] && c.second === splits[1]) return c.rows;
     const best = [Infinity, Infinity, Infinity];
     const timingRows: LapTiming[] = (running ? [...this.history, this.splits] : this.history).map((ends, index) => ({
       lap: index + 1,
@@ -97,6 +112,7 @@ export class Timing {
       }),
     }));
 
+    this.cached = { history, count, lastRegion, running, first: splits[0], second: splits[1], rows: timingRows };
     return timingRows;
   }
 }

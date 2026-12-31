@@ -1,4 +1,4 @@
-import { CatmullRomCurve3, Vector3 } from 'three';
+import { unpackPath } from '../driving/PathSampler';
 import type { Cruise } from '../driving/Cruise';
 import { legacyProfiles } from '../driving/DriverStore';
 import { Frame } from './Frame';
@@ -102,10 +102,7 @@ export class PhysicsClient {
     if (message.kind === 'plan') {
       if (message.epoch !== this.epoch) return;
       d.lap = message.lap;
-      d.plan.route.racePath = new CatmullRomCurve3(
-        message.points.map((a) => new Vector3().fromArray(a)),
-        true
-      );
+      d.plan.route.racePath = unpackPath(message.points);
       d.plan.profile.speedPlan = message.speeds;
       d.plan.profile.pathLengths = message.lengths;
       d.showPlan(message.display);
@@ -119,9 +116,11 @@ export class PhysicsClient {
       this.cpu = message.cpu;
       this.frame.sync(d, values, true);
       if (snapshot) {
+        const rows = snapshot.timingRows;
+        snapshot.timingRows ??= d.remoteSnapshot?.timingRows;
         d.remoteSnapshot = snapshot;
         // Keep completed sectors if a worker fails mid-session.
-        for (const row of snapshot.timingRows ?? []) {
+        for (const row of rows ?? []) {
           if (row.total === undefined || row.lap <= d.history.length) continue;
           const [first, second] = row.sectors;
           d.history.push([first.ms / 1000, (first.ms + second.ms) / 1000, row.total]);

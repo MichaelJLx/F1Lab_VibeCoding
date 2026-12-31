@@ -247,11 +247,14 @@ export class TyreSmoke{
      p.p.addScaledVector(p.v,step);
      if(coarse&&p.p.y<p.ground){p.life=0;continue;}
      const t=p.age/p.life;
+     // The shader rejects density < .008 even with full visibility.
+     const alpha=(water>0?(p.floor?.49:.59)*Math.sqrt(p.strength)*Math.min(1,p.age/.009):(.3+p.strength*.48)*Math.min(1,p.age/.045))*(1-t)*(1-t);
+     if(Math.fround(alpha)<.008)continue;
      p.p.toArray(this.centers,count*3);
      p.sweep.toArray(this.sweeps,count*3);
      const spread=coarse?.106+p.age*1.1:(p.floor?.23:.16)+p.age*(p.front?1.55:1.9+2.25*p.lift);
      this.sizes[count]=water>0?spread:.085+p.age*(.26+p.strength*.25);
-     this.opacity[count]=(water>0?(p.floor?.49:.59)*Math.sqrt(p.strength)*Math.min(1,p.age/.009):(.3+p.strength*.48)*Math.min(1,p.age/.045))*(1-t)*(1-t);
+     this.opacity[count]=alpha;
      this.seeds[count]=p.seed;this.floors[count]=p.ground;count++;
    }
    this.geometry.instanceCount=count;this.mesh.visible=count>0;

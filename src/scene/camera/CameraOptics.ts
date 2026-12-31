@@ -158,17 +158,34 @@ export class CameraOptics {
        float peak=max(s.r,max(s.g,s.b));
        return s*s*smoothstep(.82,1.,peak);
      }
+     vec3 sensor(vec3 c,vec2 uv){
+       if(rain>0.){
+         // FilmPass-style monochromatic grain at display resolution, after
+         // refraction. Follow simulation time so pausing freezes the sensor.
+         float grey=dot(c,vec3(.2126,.7152,.0722));
+         float grain=rand(uv+fract(floor(sensorTime*48.)*.618034))-.5;
+         c=mix(c,vec3(grey),rain*.06);
+         c+=rain*grey*(1.-grey)*(.22*(grey-.43)+grain*.076);
+       }
+       return c;
+     }
      void main(){
        float r2=dot(p,p);
        vec2 uv=.5+.5*p;
-       float reflectance=0.;
-       vec3 hit=vec3(0.),inside=vec3(0.);
+       float edge=0.,reflectance=0.,brow=0.,cheek=0.;
+       vec3 hit=vec3(0.),inside=vec3(0.),ray=vec3(0.);
        if(visor){
+         // The temples continue beyond the frame. Only the brow and cheek
+         // pads occlude the view, without a closed oval or a bright side rim.
+         float x2=p.x*p.x;
+         brow=p.y+.034-.042*x2+.019*x2*x2;
+         cheek=-p.y+.055*x2+.068*smoothstep(.68,1.06,abs(p.x));
+         edge=max(brow,cheek);
          // The inner face wraps around the eye. Across the thin, locally parallel
          // faces the emerging ray is parallel to the incident ray. Retain only
          // its small lateral offset, not the angle inside the polycarbonate.
          vec2 slope=(p+rayOffset)*rayScale;
-         vec3 ray=normalize(vec3(slope,-1.));
+         ray=normalize(vec3(slope,-1.));
          vec3 inward;
          hit=lensPoint(slope,true,inward);
          inside=inward;
@@ -177,6 +194,13 @@ export class CameraOptics {
          // Approximate depth for a colour-only pass: 2.5 mm shield, 3 m plane.
          vec2 lateral=(glass.xy+slope*glass.z)*(.0025/cosInside);
          uv+=.5*lateral/(3.*rayScale);
+         // The lining fully occludes the glass in these pixels.
+         if(edge>=.956){
+           float lip=1.-smoothstep(.0,.032,abs(edge-.968));
+           vec3 pad=vec3(.036,.041,.049)+vec3(.03,.035,.04)*lip;
+           gl_FragColor=vec4(sensor(pad,uv),1.);
+           return;
+         }
          float grazing=1.-clamp(dot(-ray,inward),0.,1.);
          reflectance=.051+.949*pow(grazing,5.);
        }else if(onboard){
@@ -190,12 +214,7 @@ export class CameraOptics {
        c+=mix(vec3(.002,.006,.013),vec3(.012,.004,-.006),luma)*(.94-.5*luma);
        c*=1.-.064*smoothstep(.32,1.91,r2);
        if(visor){
-         // The temples continue beyond the frame. Only the brow and cheek
-         // pads occlude the view, without a closed oval or a bright side rim.
          float x2=p.x*p.x;
-         float brow=p.y+.034-.042*x2+.019*x2*x2;
-         float cheek=-p.y+.055*x2+.068*smoothstep(.68,1.06,abs(p.x));
-         float edge=max(brow,cheek);
          float tint=smoothstep(.34,.94,p.y);
          c*=vec3(.997,1.,1.)-tint*vec3(.15,.095,.07);
          float side=.5+.5*sunView.x*p.x;
@@ -207,7 +226,6 @@ export class CameraOptics {
          vec3 spread=.25*(bright(uv+radius)+bright(uv-radius)
                          +bright(uv+vec2(radius.x,-radius.y))
                          +bright(uv+vec2(-radius.x,radius.y)));
-         vec3 ray=normalize(vec3((p+rayOffset)*rayScale,-1.));
          float incidence=max(dot(ray,sunView),0.)*(1.-rain);
          float sun=pow(incidence,12.)*smoothstep(.26,.88,luma);
          float periphery=smoothstep(.045,.74,r2);
@@ -264,20 +282,14 @@ export class CameraOptics {
            c+=(1.-c)*vec3(1.,.93,.78)*gleam*(.38+.62*luma)*(1.-.54*rain);
            c*=1.-marks.g*(.27+.14*periphery);
          }
-         if(rain>0.)c=lensWater(uv,c);
+       }
+       if((visor||onboard)&&rain>0.)c=lensWater(uv,c);
+       if(visor){
          float seam=1.-smoothstep(.0,.032,abs(edge-.968));
          vec3 lining=vec3(.036,.041,.049)+vec3(.03,.035,.04)*seam;
          c=mix(c,lining,smoothstep(.878,.956,edge));
        }
-       if(onboard&&rain>0.)c=lensWater(uv,c);
-       if(rain>0.){
-         // FilmPass-style monochromatic grain at display resolution, after
-         // refraction. Follow simulation time so pausing freezes the sensor.
-         float grey=dot(c,vec3(.2126,.7152,.0722));
-         float grain=rand(uv+fract(floor(sensorTime*48.)*.618034))-.5;
-         c=mix(c,vec3(grey),rain*.06);
-         c+=rain*grey*(1.-grey)*(.22*(grey-.43)+grain*.076);
-       }
+       c=sensor(c,uv);
        gl_FragColor=vec4(c,1.);
      }`
  });

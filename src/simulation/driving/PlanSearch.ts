@@ -1,3 +1,4 @@
+import { packPath } from './PathSampler';
 import * as T from 'three';
 import type { Condition, Weather } from '../vehicle/Conditions';
 import type { TyreCompound } from '../vehicle/TyreCompound';
@@ -49,6 +50,12 @@ export class PlanSearch {
     private prepareDisplay: (sample: (distance: number) => T.Vector3) => Float32Array
   ) {}
   planLap(request: PlanRequest) {
+    const work=this.search(request);
+    let result=work.next();
+    while(!result.done)result=work.next();
+    return result.value;
+  }
+  *search(request: PlanRequest) {
     const { state, route, profile, learning } = this.plan;
     state.applyCondition(request.condition ?? 'dry', request.weather);
     if (request.anchors) learning.memory.groups = request.anchors;
@@ -82,14 +89,16 @@ export class PlanSearch {
     this.plan.comparisons = [];
     if (state.race.timed) {
       if (!route.kerbDriver) route.applyAnchors(learning.memory.groups);
-      this.compareCorners(request.entrySpeeds);
+      yield* this.compareCorners(request.entrySpeeds);
     }
     // The live driver applies current slide memory when adopting this geometry.
     learning.memory.slides = [];
-    profile.buildSpeedPlan();
+    const loadTable=state.race.timed && request.wearEnabled ? profile.createLoadTable() : undefined;
+    profile.buildSpeedPlan(false,loadTable);
     const display = request.displayLine ? this.prepareDisplay((distance) => route.point(distance)) : undefined;
     return {
       display,
+      loadTable,
       grips: corners.map((k) => state.vehicle.dynamics.tyres[k].grip),
       caution: request.caution,
       lap: state.race.lap,
@@ -100,7 +109,7 @@ export class PlanSearch {
       late: route.late,
       comparisons: this.plan.comparisons,
       weights: route.weights,
-      points: route.racePath.points.map((p) => p.toArray()),
+      points: packPath(route.racePath),
       apexGain: route.apexGain,
       pickup: route.pickup,
       speed: profile.speedPlan,
@@ -114,7 +123,7 @@ export class PlanSearch {
       lengths: profile.pathLengths,
     };
   }
-  compareCorners(entries: number[]) {
+  *compareCorners(entries: number[]) {
     const { state, route, profile, learning } = this.plan;
     const probe = this.createProbe();
     const { state: trialState, plan: trialPlan } = probe;
@@ -175,8 +184,10 @@ export class PlanSearch {
       resetTyres();
       trialPlan.route.setPath(trialPlan.route.weights);
       trialPlan.profile.buildSpeedPlan();
-      route.groups.forEach(({ turn, start, end }, i) => {
-        if (candidates && !candidates[i][trial]) return;
+      for (let i=0;i<route.groups.length;i++) {
+        if (candidates && !candidates[i][trial]) continue;
+        yield;
+        const {turn,start,end}=route.groups[i];
         trialPlan.learning.trialIncident = trialPlan.learning.trialKerb = false;
         trialPlan.learning.incident = undefined;
         trialState.distance = start - state.track.layout.grid.s;
@@ -257,7 +268,7 @@ export class PlanSearch {
           kerb,
           valid: valid && trialState.s >= end,
         });
-      });
+      }
     }
     this.plan.comparisons.forEach((results, i) => {
       const best = selectTrial(results, route.runAfterGroup(i), learning.memory.groups[i]?.best);
@@ -279,8 +290,8 @@ export class PlanSearch {
         }
     });
     trialPlan.route.dispose();
+    // The caller builds the final speed profile after applying slide memory.
     route.setPath(route.weights);
-    profile.buildSpeedPlan();
   }
   nextPath() {
     const { state, route, profile, learning } = this.plan;

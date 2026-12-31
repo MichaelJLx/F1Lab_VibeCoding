@@ -1,3 +1,4 @@
+import { unpackPath } from './PathSampler';
 import * as T from 'three';
 import type { DriverPlan } from './DriverPlan';
 import type { LapPlan, PlanRequest } from './PlanSearch';
@@ -25,10 +26,7 @@ export class PlanQueue {
   planWorker?: Worker;
   pendingPlan?: { plan: LapPlan; path: T.CatmullRomCurve3 };
   private preparePlan(plan: LapPlan) {
-    const path = new T.CatmullRomCurve3(
-      plan.points.map((p) => new T.Vector3().fromArray(p)),
-      true
-    );
+    const path = unpackPath(plan.points);
     this.pendingPlan = { plan, path };
   }
   private requestedLap = 0;
@@ -155,7 +153,7 @@ export class PlanQueue {
         (r, i) => r.caution !== plan.caution[i] || route.late[i] !== late[i] || route.apexGain[i] !== gain[i]
       )
     ) {
-      profile.buildSpeedPlan(!changed);
+      profile.buildSpeedPlan(!changed, changed ? undefined : plan.loadTable);
     } else profile.applySlideLimits();
     this.showPlan(changed ? undefined : plan.display);
   }

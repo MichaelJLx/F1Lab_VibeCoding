@@ -1,3 +1,4 @@
+import {PathSampler} from './PathSampler';
 import * as T from 'three';
 import type { CircuitTrack } from '../../tracks/CircuitTrack';
 import type { RaceSession } from '../race/RaceSession';
@@ -426,9 +427,11 @@ export class Trajectory {
       }
     });
   }
-  point(distance: number) {
+  private sampler = new PathSampler();
+  private scratch = [new T.Vector3(),new T.Vector3(),new T.Vector3()];
+  point(distance: number, out?: T.Vector3) {
     const station = this.track.layout.grid.s + distance;
-    const path = this.racePath.getPoint(this.track.wrap(station) / this.track.length);
+    const path = this.sampler.sample(this.racePath, this.track.wrap(station) / this.track.length, out);
     if (this.race.rejoin && distance >= this.race.rejoin.start && distance < this.race.rejoin.end) {
       return this.track
         .point(station)
@@ -470,15 +473,15 @@ export class Trajectory {
   }
   tangentAt(distance: number) {
     return this.point(distance + 2)
-      .sub(this.point(distance - 2))
+      .sub(this.point(distance - 2, this.scratch[0]))
       .normalize();
   }
   curvature(distance: number, span = 4) {
-    const a = this.point(distance - span),
-      b = this.point(distance),
-      c = this.point(distance + span),
-      u = b.clone().sub(a),
-      v = c.clone().sub(b);
+    const a = this.point(distance - span, this.scratch[0]),
+      b = this.point(distance, this.scratch[1]),
+      c = this.point(distance + span, this.scratch[2]),
+      v = c.sub(b),
+      u = b.sub(a);
     return (
       Math.atan2(v.x * u.z - v.z * u.x, u.x * v.x + u.z * v.z) /
       Math.max(0.1, (Math.hypot(u.x, u.z) + Math.hypot(v.x, v.z)) / 2)

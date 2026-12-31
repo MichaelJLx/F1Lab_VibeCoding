@@ -4,6 +4,31 @@ type Face={triangle:T.Triangle;material:SurfaceMaterial;junction:boolean;normal:
 export type ShoulderMesh={positions:Float32Array;indices:Uint32Array};
 export type ShoulderIndex=Map<number,number[]>;
 import {cellKey,cellSize,pointKey,indexBounds} from './SpatialIndex';
+// The same road index goes through the landscape, presentation, vehicle and
+// planning workers. Preserve exact cell ids, face order and friction values.
+export function packShoulders(bins:ShoulderIndex){
+ let length=2*bins.size;
+ for(const faces of bins.values())length+=faces.length;
+ const packed=new Float64Array(length);
+ let i=0;
+ for(const [key,faces] of bins){
+   packed[i++]=key;
+   packed[i++]=faces.length;
+   packed.set(faces,i);
+   i+=faces.length;
+ }
+ return packed;
+}
+function shoulderCells(source:ShoulderIndex|Float64Array):ReadonlyMap<number,ArrayLike<number>>{
+ if(source instanceof Map)return source;
+ const cells=new Map<number,Float64Array>();
+ for(let i=0;i<source.length;){
+   const key=source[i++],size=source[i++];
+   cells.set(key,source.subarray(i,i+size));
+   i+=size;
+ }
+ return cells;
+}
 function heightOn(point:T.Vector3,{a,b,c}:T.Triangle,tolerance=1e-6){
  const x=point.x-a.x,z=point.z-a.z,bx=b.x-a.x,bz=b.z-a.z,cx=c.x-a.x,cz=c.z-a.z,det=bx*cz-bz*cx;
  if(Math.abs(det)<1e-8)return;
@@ -14,7 +39,7 @@ function heightOn(point:T.Vector3,{a,b,c}:T.Triangle,tolerance=1e-6){
 export class TrackSurface{
  private hit={height:0,normal:new T.Vector3(),material:'asphalt' as SurfaceMaterial,grip:1};
  private cells=new Map<number,Face[]>();
- private shoulders?:{mesh:ShoulderMesh;bins:ShoulderIndex};
+ private shoulders?:{mesh:ShoulderMesh;bins:ReturnType<typeof shoulderCells>};
  private shoulderFace=new T.Triangle();
  private shoulderHit={height:0,normal:new T.Vector3(),material:'shoulder' as const,grip:1};
  addFace(a:T.Vector3,b:T.Vector3,c:T.Vector3,material:SurfaceMaterial='asphalt',junction=false){
@@ -59,7 +84,7 @@ export class TrackSurface{
        }
    }
  }
- installShoulders(mesh:ShoulderMesh,bins:ShoulderIndex){this.shoulders={mesh,bins};}
+ installShoulders(mesh:ShoulderMesh,bins:ShoulderIndex|Float64Array){this.shoulders={mesh,bins:shoulderCells(bins)};}
  // Out-of-bounds is deliberately tested with query(), never with contact().
  contact(point:T.Vector3,includeKerbs=true){
    const road=this.query(point,includeKerbs);

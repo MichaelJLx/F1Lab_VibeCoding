@@ -249,7 +249,7 @@ test('out, flying and in laps adopt prepared plans without resampling the road o
  // copy, surface sampling and live timer used during a real handoff.
  car.lapCount=2;
  planner.nextPath=()=>planner.plan.route.setPath(planner.plan.route.weights);
- planner.compareCorners=()=>{};
+ planner.compareCorners=function*(){};
 
  let message:any;
  car.planWorker={postMessage(m:unknown){message=structuredClone(m);},terminate(){}} as unknown as Worker;

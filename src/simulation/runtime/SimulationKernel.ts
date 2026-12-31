@@ -35,15 +35,21 @@ export class SimulationKernel {
     return this.state.manual ? this.state.vehicle.motion.pose : this.guidedPose(forward);
   }
   private up = new T.Vector3(0, 1, 0);
+  private left = new T.Vector3();
+  private surfaceUp = new T.Vector3();
+  private basis = new T.Matrix4();
+  private heading = new T.Quaternion();
+  private measureA = new T.Vector3();
+  private measureB = new T.Vector3();
   guidedPose(forward = this.plan.route.tangentAt(this.state.distance)) {
     const { state, plan } = this;
     const position = plan.route.point(state.distance),
-      left = new T.Vector3(forward.z, 0, -forward.x).normalize();
-    const up = new T.Vector3().crossVectors(forward, left).normalize();
+      left = this.left.set(forward.z, 0, -forward.x).normalize();
+    const up = this.surfaceUp.crossVectors(forward, left).normalize();
     position.addScaledVector(left, state.vehicle.dynamics.offset);
     position.y = state.track.surface.contact(position, false)?.height ?? position.y;
-    const quaternion = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(left, up, forward));
-    quaternion.multiply(new T.Quaternion().setFromAxisAngle(this.up, state.vehicle.dynamics.headingError));
+    const quaternion = new T.Quaternion().setFromRotationMatrix(this.basis.makeBasis(left, up, forward));
+    quaternion.multiply(this.heading.setFromAxisAngle(this.up, state.vehicle.dynamics.headingError));
     return { position, quaternion };
   }
   sampleContacts(h: number, pose = this.pose()) {
@@ -139,7 +145,7 @@ export class SimulationKernel {
     const { state, plan } = this;
     const a = Math.max(0, state.distance - 0.5),
       b = Math.min(state.track.length, state.distance + 0.5);
-    return plan.route.point(b).distanceTo(plan.route.point(a)) / Math.max(0.01, b - a);
+    return plan.route.point(b,this.measureB).distanceTo(plan.route.point(a,this.measureA)) / Math.max(0.01, b - a);
   }
   private movePlayer(h: number) {
     const { state } = this,
@@ -175,12 +181,15 @@ export class SimulationKernel {
     const next = plan.route.tangentAt(state.distance);
     const turn = Math.atan2(next.x * tangent.z - next.z * tangent.x, next.x * tangent.x + next.z * tangent.z);
     v.dynamics.advanceHeading(h, turn);
-    if (!state.trial) plan.learning.measure(previous, h);
+    // Trials score station crossing time and exit velocity. They have no
+    // odometer, timing gates, or replay consumer for a second world pose.
+    if (state.trial) return ds;
+    plan.learning.measure(previous, h);
     const carry = race.advance(previous, track.layout.grid.s + projected, h);
     const metres =
       pose.position.distanceTo(this.guidedPose(next).position) + Math.max(0, projected - track.length) * metric;
     state.travelled += metres;
-    if (state.trial) return metres;
+
     if (race.rejoin && state.distance >= race.rejoin.end) {
       race.rejoin = undefined;
       this.onRouteChanged?.();

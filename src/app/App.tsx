@@ -18,8 +18,8 @@ import {LapCount} from '../ui/timing/LapCount';
 import {TrackPicker,CircuitFlag} from '../ui/navigation/TrackPicker';
 import {bindDrivingKeys} from '../ui/controls/DrivingKeys';
 import type {CruiseSnapshot} from '../simulation/driving/Cruise';
-export function App(){const circuitData=useRef<CircuitData|null>(null),selection=useRef(0);const [telemetry]=useState(()=>new TelemetryStore());const [circuitId,setCircuitId]=useState<string|null>(null);const host=useRef<HTMLDivElement>(null),engine=useRef<Inspector|null>(null);const [laps,setLaps]=useState(1),[ready,setReady]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState<string|null>(null),[view,setView]=useState<View>(defaultView),[steer,setSteer]=useState(0),[trackPicker,setTrackPicker]=useState(false),[lineVisible,setLineVisible]=useState(true),[pace,setPace]=useState<"attack"|"steady">("attack"),[cruise,setCruise]=useState<CruiseSnapshot>({status:'idle',speed:0,progress:0,elapsed:0,distance:0});
-useEffect(()=>{if(!host.current||!circuitData.current||!circuitId)return;let e:Inspector;try{e=new Inspector(circuitData.current,host.current,()=>setReady(true),setSelected,setError,snapshot=>{telemetry.publish(snapshot);setCruise(old=>controlKey(old)===controlKey(snapshot)?old:snapshot);});engine.current=e;}catch{setError('暂时无法显示赛道，请刷新页面或更换浏览器后重试。');}return()=>{e?.dispose();engine.current=null;};},[circuitId!==null]);
+export function App({circuitData}:{circuitData:{current:CircuitData}}){const selection=useRef(0);const [telemetry]=useState(()=>new TelemetryStore());const [circuitId,setCircuitId]=useState(circuitData.current.id);const host=useRef<HTMLDivElement>(null),engine=useRef<Inspector|null>(null);const [laps,setLaps]=useState(1),[ready,setReady]=useState(false),[error,setError]=useState(''),[selected,setSelected]=useState<string|null>(null),[view,setView]=useState<View>(defaultView),[steer,setSteer]=useState(0),[trackPicker,setTrackPicker]=useState(false),[lineVisible,setLineVisible]=useState(true),[pace,setPace]=useState<"attack"|"steady">("attack"),[cruise,setCruise]=useState<CruiseSnapshot>({status:'idle',speed:0,progress:0,elapsed:0,distance:0});
+useEffect(()=>{if(!host.current||!circuitData.current||!circuitId)return;let e:Inspector;try{e=new Inspector(circuitData.current,host.current,()=>setReady(true),setSelected,setError,snapshot=>{telemetry.publish(snapshot);setCruise(old=>controlKey(old)===controlKey(snapshot)?old:snapshot);});engine.current=e;}catch{setError('暂时无法显示赛道，请刷新页面或更换浏览器后重试。');}return()=>{e?.dispose();engine.current=null;};},[]);
 const [starting,setStarting]=useState(false);
 const [holding,setHolding]=useState(false);
 const [attempt,setAttempt]=useState(0);
@@ -43,6 +43,7 @@ const [aeroVisible,setAeroVisible]=useState(false);
 useEffect(()=>{
  const e=engine.current;
  if(!e)return;
+ e.invalidate();
  e.cruise.energyEnabled=energyUse;e.cruise.wearEnabled=tyreWear;
  e.onCruise(e.cruise.snapshot());
 },[energyUse,tyreWear,circuitId]);
@@ -53,7 +54,7 @@ useEffect(()=>{
 },[pace,laps,circuitId]);
 const circuit=circuits.find(c=>c.id===circuitId)!;
 const track=engine.current?.track,turnNames=track?.profile.turnNames??[];
-useEffect(()=>{engine.current?.line.setVisible(lineVisible);},[lineVisible,ready,circuitId]);
+useEffect(()=>{engine.current?.line.setVisible(lineVisible);engine.current?.invalidate();},[lineVisible,ready,circuitId]);
 async function chooseCircuit(id:string){
  const request=++selection.current;
  try{const data=await loadCircuit(id);if(request!==selection.current)return;circuitData.current=data;
@@ -100,7 +101,6 @@ function runCruise(){
  if(engine.current){engine.current.cruise.lapCount=laps;engine.current.toggleCruise();}
 }
 function camera(v:View){setView(v);engine.current?.view(v);}
-if(!circuitId||!circuit)return <main className="circuit-start"><TrackPicker active={null} onChoose={chooseCircuit} error={error}/></main>;
 return <main className={`telemetry-hud console-layout${collapsed?' console-collapsed':''}`}><header className="app-header">
 <div className="header-navigation"><div className="brand-track"><Brand/><button className="track-pill" disabled={!ready} aria-haspopup="dialog" aria-expanded={trackPicker} onClick={()=>{if(starting)prepareStart(false);setTrackPicker(true);}}><CircuitFlag id={circuitId}/>{circuit.shortName}<span aria-hidden="true">⬇</span></button></div>
 <div className="header-circuit" role="group" aria-label="赛道信息">

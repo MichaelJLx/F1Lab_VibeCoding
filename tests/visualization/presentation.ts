@@ -7,7 +7,8 @@ import {circuitBuildings} from '../../src/scene/environment/CircuitBuildings';
 import {gantryLead} from '../../src/scene/environment/StartGantry';
 import {addTrackBoards,boardLocations} from '../../src/tracks/BrakingBoards';
 import {CircuitLight} from '../../src/scene/environment/SpaLight';
-import {edgePaint} from '../../src/scene/environment/Scenery';
+import {tileSurface} from '../../src/scene/environment/SurfaceTiles';
+import {Scenery,edgePaint} from '../../src/scene/environment/Scenery';
 import {bindTrackWear} from '../../src/scene/environment/SpaSurface';
 import {TrackShadows} from '../../src/scene/environment/TrackShadows';
 import {SurfaceMaterial,wallFinish,vergeFinish} from '../../src/tracks/SurfaceMaterial';
@@ -187,7 +188,8 @@ test('bright pass is restricted to wet lens views, bounded and restores its targ
    assert.equal(passes,2);
    assert.equal(target,screen);
    blur.render(renderer,frame,size,true);
-   assert.equal(passes,5);
+   assert.equal(passes,4); // The lens pass writes blur and highlights together.
+   assert.notEqual(blur.highlights,screen.texture);
    assert.equal(target,screen);
    assert.ok(blur.highlights.image.width<=640&&blur.highlights.image.height<=280);
    assert.ok(blur.highlights.generateMipmaps);
@@ -1237,4 +1239,72 @@ test('GPU sampling never reads a pending result and drops disjoint samples',()=>
  ready=true;frames();assert.equal(timer.ms,8);
  disjoint=true;frames();assert.equal(timer.ms,undefined);assert.equal(reads,1);
  timer.dispose();assert.equal(allocated,0);
+});
+
+test('spatial tiles keep every triangle, winding and tight-turn vertex inside the culling bounds',()=>{
+ const positions=new Float32Array([-110,8,4, -115,7,9, -103,1,5, 98,-6,18, 98,1,2, 88,3,18, 715,2,4]);
+ const indices=new Uint32Array([0,1,2, 3,4,5, 2,1,0, 0,5,6, 3,4,5]);
+ const original=indices.slice(), result=tileSurface(positions,indices,32);
+ assert.deepEqual(indices,original);
+ const faces=(a:Uint32Array)=>Array.from({length:a.length/3},(_,i)=>a.slice(i*3,i*3+3).join(',')).sort();
+ assert.deepEqual(faces(result.indices),faces(indices));
+ let count=0;
+ for(const t of result.tiles){
+   assert.equal(t.start,count);
+   const center=new T.Vector3(t.x,t.y,t.z);
+   for(const j of result.indices.subarray(t.start,t.start+t.count))
+     assert.ok(new T.Vector3().fromArray(positions,j*3).distanceTo(center)<=t.radius);
+   count+=t.count;
+ }
+ assert.equal(count,indices.length);
+});
+
+test('scenery combines visible runs and re-evaluates bounds for every camera and track transform',()=>{
+ const group=new T.Group();
+ const meshes=Array.from({length:3},()=>new T.Mesh(new T.BufferGeometry()));
+ const bounds=[0,11,1,12,2].map(x=>new T.Sphere(new T.Vector3(x,0,-5),.25));
+ const tiles=bounds.map((_,i)=>({start:i*3,count:3}));
+ const scenery=Object.assign(Object.create(Scenery.prototype),{
+   group,strips:[],ranges:[{meshes,bounds,tiles,bridge:0}],clip:new T.Matrix4(),frustum:new T.Frustum()
+ });
+ const visible=(x:number,half:number)=>{
+   const camera=new T.OrthographicCamera(-half,half,half,-half,.1,100);
+   camera.position.x=x;camera.updateMatrixWorld();group.updateMatrixWorld();
+   scenery.prepare(camera);
+   return meshes.filter(m=>m.visible).map(m=>m.geometry.drawRange);
+ };
+ assert.deepEqual(visible(1,3),[{start:0,count:3},{start:6,count:3},{start:12,count:3}]);
+ assert.deepEqual(visible(5,8),[{start:0,count:15}]);
+ assert.deepEqual(visible(20,4),[]);
+ group.position.x=30;group.scale.setScalar(2);
+ assert.deepEqual(visible(53,2),[{start:3,count:3},{start:9,count:3}]);
+ scenery.ranges[0].bridge=3;
+ assert.deepEqual(visible(53,2),[{start:3,count:9}]);
+});
+
+test('track strip trimming never drops a visible span or alters the road indices after a camera cut',()=>{
+ const group=new T.Group();
+ const clip=new T.Matrix4(),frustum=new T.Frustum();
+ const scenery=Object.assign(Object.create(Scenery.prototype),{group,strips:[],ranges:[],clip,frustum});
+ const camera=new T.OrthographicCamera(-2,2,2,-2,.1,100);
+ const points=[0,10,20,30,40].flatMap(x=>[x-1,0,-5,x+1,0,-5,x,1,-5]);
+ const indices=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14];
+ const mesh=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(points,3));
+ mesh.setIndex(indices);
+ const lines=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(
+   [0,10,20,30,40].flatMap(x=>[x,0,-5,x,1,-5]),3));
+ scenery.addStrip(mesh,6);
+ scenery.addStrip(lines,4);
+ for(const [x,start,count] of [[40,12,3],[10,0,6],[20,6,6],[60,18,0],[0,0,6]]){
+   camera.position.x=x;camera.updateMatrixWorld();
+   scenery.prepare(camera);
+   assert.equal(mesh.drawRange.count,count);
+   assert.equal(lines.drawRange.count,count*2/3);
+   if(count){
+     assert.equal(mesh.drawRange.start,start);
+     assert.equal(lines.drawRange.start,start*2/3);
+   }
+   assert.deepEqual(Array.from(mesh.index!.array),indices);
+ }
+ mesh.dispose();lines.dispose();
 });

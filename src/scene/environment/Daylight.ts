@@ -32,16 +32,20 @@ function atmosphere(direction:T.Vector3){
      vec2 st=sky*.000017;
      float billow=.5*texture2D(cloud,st).r+.27*texture2D(cloud,st*2.2).r+
         .15*texture2D(cloud,st*5.3).r+.08*texture2D(cloud,st*11.8).r;
-     float bankCover=bank(sky);
-     float mask=smoothstep(.39,.69,billow+.34*bankCover-.115);
-     float altitude=1.-exp(-3.6*y);
-     vec3 blue=mix(vec3(.63,.77,.99),vec3(.042,.174,.465),altitude);
-     vec3 vapour=mix(vec3(1.66,1.57,1.42),vec3(.42,.51,.65),smoothstep(.39,.93,billow+bankCover*.22));
-     vapour+=vec3(1.3,1.15,.98)*pow(mu,12.)*(1.-.79*mask);
-     vec3 c=mix(blue,vapour,mask);
-     c+=vec3(1.,.83,.60)*(.64*pow(mu,8.)+1.9*pow(mu,163.)+
-        (probe?0.:16.*smoothstep(.99989,.99998,mu)))*(1.-.6*mask);
-     c=mix(c,vec3(.43,.49,.55)*(.98+.85*(billow-.5)-.22*y),overcast);
+     vec3 storm=vec3(.43,.49,.55)*(.98+.85*(billow-.5)-.22*y);
+     vec3 c=storm;
+     if(overcast<1.){
+       float bankCover=bank(sky);
+       float mask=smoothstep(.39,.69,billow+.34*bankCover-.115);
+       float altitude=1.-exp(-3.6*y);
+       vec3 blue=mix(vec3(.63,.77,.99),vec3(.042,.174,.465),altitude);
+       vec3 vapour=mix(vec3(1.66,1.57,1.42),vec3(.42,.51,.65),smoothstep(.39,.93,billow+bankCover*.22));
+       vapour+=vec3(1.3,1.15,.98)*pow(mu,12.)*(1.-.79*mask);
+       c=mix(blue,vapour,mask);
+       c+=vec3(1.,.83,.60)*(.64*pow(mu,8.)+1.9*pow(mu,163.)+
+          (probe?0.:16.*smoothstep(.99989,.99998,mu)))*(1.-.6*mask);
+       c=mix(c,storm,overcast);
+     }
      c=mix(vec3(.76,.845,.96)-vec3(.33,.34,.39)*overcast,c,smoothstep(.02,.19,y));
      c=mix(vec3(.066,.071,.049),c,smoothstep(-.10,.01,d.y));
      gl_FragColor=vec4(c,1.);
@@ -71,6 +75,7 @@ export class Daylight{
  private budget=new FrameBudget();
  private deviceRatio=1;
  constructor(private renderer:T.WebGLRenderer,private scene:T.Scene){
+   scene.onBeforeRender=(_renderer,_scene,camera)=>this.landscape?.prepare(camera);
    const {sun}=this;
    renderer.toneMapping=T.ACESFilmicToneMapping;
    renderer.toneMappingExposure=1.02;

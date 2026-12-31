@@ -1,3 +1,9 @@
+import { CatmullRomCurve3, Vector3 } from 'three';
+import { PathSampler, packPath, unpackPath } from '../../src/simulation/driving/PathSampler';
+import { Timing } from '../../src/simulation/race/Timing';
+import { TrackSurface, packShoulders } from '../../src/tracks/TrackSurface';
+import { pointKey } from '../../src/tracks/SpatialIndex';
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SimulationState } from '../../src/simulation/runtime/SimulationState';
@@ -276,6 +282,80 @@ test('changing tyre or weather mid-lap keeps the time but cannot train either se
     assert.equal(previous.laps.length, 0);
     assert.equal(current.laps.length, 0);
     assert.equal(car.plan.learning.comparable, true);
+  } finally {
+    car.dispose();
+    car.line.dispose();
+  }
+});
+
+test('cached lap samples match Three at seams, repeated points and path replacement', () => {
+  const sampler = new PathSampler(), out = new Vector3();
+  for (const dx of [4, 0, -4]) {
+    const curve = new CatmullRomCurve3(
+      [new Vector3(), new Vector3(dx, 0, 0), new Vector3(8, 2, 9), new Vector3(-1, 1, 4)], true
+    );
+    assert.deepEqual(unpackPath(packPath(curve)).points, curve.points);
+    for (let i = 0; i <= 500; i++) {
+      const t = i / 500;
+      assert.equal(sampler.sample(curve, t, out), out);
+      assert.deepEqual(out, curve.getPoint(t));
+    }
+  }
+});
+
+test('sector table stays immutable between crossings and refreshes after invalidation and reset', () => {
+  const timing = new Timing();
+  const first = timing.rows(true);
+  assert.equal(first, timing.rows(true));
+  timing.splits.push(31.456);
+  const split = timing.rows(true);
+  assert.equal(first[0].sectors.length, 0);
+  assert.equal(split[0].sectors[0].ms, 31456);
+  timing.invalidate();
+  assert.deepEqual(timing.rows(true), first);
+  timing.splits.push(32, 72);
+  timing.elapsed = 95;
+  assert.ok(timing.commit());
+  assert.equal(timing.rows(false)[0].total, 95);
+  timing.reset();
+  assert.deepEqual(timing.rows(false), []);
+});
+
+test('packed shoulder cells retain exact grip, negative coordinates and overlapping heights', () => {
+  const point = new Vector3(-3, .79, 2);
+  const mesh = { positions:new Float32Array([-4,0,1, -1,0,1, -4,0,5, -4,.8,1, -1,.8,1, -4,.8,5]),
+    indices:new Uint32Array([0,1,2,3,4,5]) };
+  const bins = new Map([[9, [0,.2]], [pointKey(point), [0,.402,3,.82901]]]);
+  const packed = packShoulders(bins);
+  const original = new TrackSurface(), copy = new TrackSurface();
+  original.installShoulders(mesh, bins);
+  copy.installShoulders(mesh, structuredClone(packed, { transfer:[packed.buffer] }));
+  assert.equal(copy.contact(point)?.grip, .82901);
+  assert.deepEqual(copy.contact(point), original.contact(point));
+  assert.equal(copy.contact(new Vector3(9,1,5)), undefined);
+});
+
+test('handoff acceleration cache preserves each station after the tyres change', () => {
+  const car = new Cruise(track, new RacingLine(track, false));
+  try {
+    car.lapCount = 2;
+    car.setCondition('windRain', 'wet', sampleWeather('windRain', () => .42));
+    car.wearEnabled = true;
+    car.lap = 2;
+    const { profile } = car.plan;
+    const loads = profile.createLoadTable();
+    profile.buildSpeedPlan(false, loads);
+    const initial = profile.speedPlan.slice();
+    for (const wear of [.045, .34]) {
+      car.dynamics.tyres.FL.restore(62, wear);
+      car.dynamics.tyres.RR.restore(69, wear * 1.2);
+      profile.buildSpeedPlan(true, loads);
+      const speed = profile.speedPlan.slice(), braking = profile.brakingLimit.slice();
+      profile.buildSpeedPlan(false);
+      assert.deepEqual(speed, profile.speedPlan);
+      assert.deepEqual(braking, profile.brakingLimit);
+      assert.notDeepEqual(speed, initial);
+    }
   } finally {
     car.dispose();
     car.line.dispose();

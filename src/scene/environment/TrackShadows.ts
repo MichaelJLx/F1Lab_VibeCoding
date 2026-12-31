@@ -33,7 +33,7 @@ export class TrackShadows {
  reset(){this.enabled=true;this.leaves?.dispose();this.leaves=undefined;this.boards=undefined;this.dirty=true;}
  addCrown(mesh:T.Mesh,map:T.Texture,cutoff:number){
    mesh.layers.enable(layer+1);
-   this.leaves=new T.MeshBasicMaterial({map,alphaTest:cutoff,colorWrite:false,side:T.DoubleSide});
+   this.leaves??=new T.MeshBasicMaterial({map,alphaTest:cutoff,colorWrite:false,side:T.DoubleSide});
    this.dirty=true;
  }
  add(mesh:T.Mesh,boards=false){
@@ -44,9 +44,14 @@ export class TrackShadows {
  update(renderer:T.WebGLRenderer,scene:T.Scene,camera:T.Camera,direction:T.Vector3){
    const version=this.boards?.instanceMatrix.version??-1;
    const invalidate=this.dirty||version!==this.version||direction.distanceToSquared(this.lastSun)>=.000002;
+   let refreshedNear=false;
    for(const t of this.tiles){
      const focus=camera.getWorldDirection(this.centre).multiplyScalar(t.lead).add(camera.position);
-     if(!invalidate&&t.anchor.distanceToSquared(focus)<t.step*t.step)continue;
+     // Refresh far shadows slightly early on a free frame. A cut, a
+     // changed caster or leaving the overlap still redraws immediately.
+     const step=t===this.far&&!refreshedNear?t.step-3:t.step;
+     if(!invalidate&&t.anchor.distanceToSquared(focus)<step*step)continue;
+     refreshedNear=t===this.near;
      this.dirty=true;
      this.draw(renderer,scene,t,focus,direction);
      t.anchor.copy(focus);

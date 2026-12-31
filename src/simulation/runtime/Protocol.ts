@@ -41,7 +41,7 @@ export type Response =
       kind: 'plan';
       epoch: number;
       lap: number;
-      points: number[][];
+      points: Float64Array;
       speeds: number[];
       lengths: number[];
       display?: Float32Array;

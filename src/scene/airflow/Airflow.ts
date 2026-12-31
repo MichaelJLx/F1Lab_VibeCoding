@@ -8,9 +8,8 @@ import * as T from 'three';
 
 export const previewWind=70;
 
-export function createAirflow(chassis:T.Group,renderer:T.WebGLRenderer){
- const worker=new Worker(new URL('./flow.worker.ts',import.meta.url),{type:'module'});
- const wheelKeys=['FL','FR','RL','RR'] as const;
+const wheelKeys=['FL','FR','RL','RR'] as const;
+export function airflowShape(chassis:T.Group){
  const shapes=wheelKeys.map(key=>{
    const rig=wheelRig.wheels[key],hub=chassis.parent!.getObjectByName(key)!;
    hub.updateWorldMatrix(true,true);
@@ -27,7 +26,10 @@ export function createAirflow(chassis:T.Group,renderer:T.WebGLRenderer){
    });
    return new T.Vector2(rig.radius,Number.isFinite(high-low)?(high-low)/2:.22);
  });
- const clearance=bodyClearance(chassis);
+ return {shapes,clearance:bodyClearance(chassis)};
+}
+export function createAirflow({shapes,clearance}:ReturnType<typeof airflowShape>,renderer:T.WebGLRenderer){
+ const worker=new Worker(new URL('./flow.worker.ts',import.meta.url),{type:'module'});
  // The bake is contiguous along Z. Swizzle texture coordinates instead of
  // transposing the volume. Encode the near-surface band at 1 mm per byte.
  const hull=layout.volumes[0], [nx,ny,nz]=hull.size;
@@ -36,19 +38,31 @@ export function createAirflow(chassis:T.Group,renderer:T.WebGLRenderer){
  const origin=new T.Vector3().fromArray(hull.min);origin.y-=layout.modelOriginY;
  const count=seeds.length*(steps+1)*ribbonVertices;
  const positions=new Float32Array(count*3),directions=new Float32Array(count*3);
- const coords:number[]=[],indices:number[]=[],underfloor:number[]=[],outwash:number[]=[];
- seeds.forEach((_,j)=>{
-   const base=j*(steps+1)*ribbonVertices;
+ const coords=new Float32Array(count*3),underfloor=new Uint8Array(count),outwash=new Uint8Array(count);
+ const indices=new (count>65535?Uint32Array:Uint16Array)(seeds.length*steps*12);
+ const sides=[-1,1,-2,2];
+ let cursor=0;
+ seeds.forEach(([x,y],j)=>{
    for(let i=0;i<=steps;i++){
-     for(const side of [-1,1,-2,2]){coords.push(side,i/steps,j);underfloor.push(seeds[j][1]<.1?1:0);outwash.push(Math.abs(seeds[j][0])>=.8 && seeds[j][1]>=.1?1:0);}
-     if(i<steps)for(const sheet of [0,2]){const a=base+i*ribbonVertices+sheet,b=a+ribbonVertices;indices.push(a,a+1,b,b,a+1,b+1);}
+     const base=(j*(steps+1)+i)*ribbonVertices;
+     for(let k=0;k<ribbonVertices;k++){
+       const v=base+k;
+       coords[3*v]=sides[k];coords[3*v+1]=i/steps;coords[3*v+2]=j;
+       underfloor[v]=y<.1?1:0;outwash[v]=Math.abs(x)>=.8 && y>=.1?1:0;
+     }
+     if(i===steps)continue;
+     for(let sheet=0;sheet<ribbonVertices;sheet+=2){
+       const a=base+sheet,b=a+ribbonVertices;
+       indices[cursor++]=a;indices[cursor++]=a+1;indices[cursor++]=b;
+       indices[cursor++]=b;indices[cursor++]=a+1;indices[cursor++]=b+1;
+     }
    }
  });
  const geometry=new T.BufferGeometry();
  const pos=new T.BufferAttribute(positions,3).setUsage(T.DynamicDrawUsage);
  const dir=new T.BufferAttribute(directions,3).setUsage(T.DynamicDrawUsage);
- geometry.setAttribute('outwash',new T.Float32BufferAttribute(outwash,1));
- geometry.setAttribute('underfloor',new T.Float32BufferAttribute(underfloor,1));geometry.setAttribute('position',pos);geometry.setAttribute('direction',dir);
+ geometry.setAttribute('outwash',new T.BufferAttribute(outwash,1));
+ geometry.setAttribute('underfloor',new T.BufferAttribute(underfloor,1));geometry.setAttribute('position',pos);geometry.setAttribute('direction',dir);
  const previous=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
  const previousDirection=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
  const frameAttribute=new T.BufferAttribute(new Float32Array(count*4),4).setUsage(T.DynamicDrawUsage);
@@ -56,7 +70,7 @@ export function createAirflow(chassis:T.Group,renderer:T.WebGLRenderer){
  geometry.setAttribute('frame',frameAttribute);geometry.setAttribute('previousFrame',previousFrame);
  geometry.setAttribute('previousDirection',previousDirection);
  geometry.setAttribute('previous',previous);
- geometry.setAttribute('flow',new T.Float32BufferAttribute(coords,3));geometry.setIndex(indices);
+ geometry.setAttribute('flow',new T.BufferAttribute(coords,3));geometry.setIndex(new T.BufferAttribute(indices,1));
  // Pack travel, relative speed and concentration into one attribute per
  // snapshot so the shader also fits WebGL's minimum attribute budget.
  const transport=new T.BufferAttribute(new Float32Array(count*3),3).setUsage(T.DynamicDrawUsage);
@@ -234,7 +248,7 @@ export function createAirflow(chassis:T.Group,renderer:T.WebGLRenderer){
    const request:FlowRequest={type:'step',state:latest,buffers};
    pending=true;worker.postMessage(request,[buffers.density.buffer,buffers.positions.buffer,buffers.directions.buffer,buffers.frames.buffer,buffers.transit.buffer,buffers.ratios.buffer]);buffers=undefined;
  }
- // Fetch and pre-integrate once at model load, even when the display is hidden.
+ // Fetch the boundary once on first activation.
  // Reopening uses the resident full-length field and never waits for particles.
  fetch('/vehicles/rb22/airflow-boundary.bin').then(response=>{
    if(!response.ok)throw new Error(`Airflow boundary: ${response.status}`);

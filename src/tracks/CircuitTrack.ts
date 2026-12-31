@@ -18,7 +18,7 @@ function kerbWidth({width,widthProfile}:CircuitData['kerbs'][number],s:number){
  }
  return widthProfile[widthProfile.length-1][1];
 }
-export type CollisionData={barriers:Float32Array;kinds?:Uint8Array;verge:ShoulderMesh;shoulders:ShoulderIndex};
+export type CollisionData={barriers:Float32Array;kinds?:Uint8Array;verge:ShoulderMesh;shoulders:ShoulderIndex|Float64Array};
 export class CircuitTrack {
  onCollisionData?:(data:CollisionData)=>void;
  installCollisionData(data:CollisionData){
